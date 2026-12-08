@@ -11,6 +11,21 @@ see the [diagnostic finding and USB installation path](docs/PRECONDITIONING-DIAG
 This independently hosted repository retains upstream history and an `upstream` remote.
 [UPSTREAM.md](UPSTREAM.md) preserves the original documentation.
 
+## Santa Fe TM23 (USA 260903)
+
+The same package also runs on a Hyundai Santa Fe TM23, Gen5W USA firmware 260903 (one car, test key build):
+
+- Climate in CarPlay works, except SYNC, air intake and seat heating/ventilation: those commands are sent, but
+  this car ignores them from the head unit, so those buttons do nothing.
+- Not an electric car: battery and charging rows and vehicle notifications are off.
+- New setting **CarPlay dock position** (bottom with the climate bar, or side).
+- New setting **CarPlay Ultra on cars that aren't electric** (off by default, experimental): the themed two-bar
+  layout without the E-GMP CarPlay EV Routing mod. It needs the Wireless CarPlay mod with *Shared CarPlay identity*
+  and *CarPlay start session* on ([Open-HMG/hmgapi-wireless-cp-aa#138](https://github.com/Open-HMG/hmgapi-wireless-cp-aa/pull/138));
+  without them CarPlay does not start while the setting is on.
+
+EV6 behaviour is meant to be unchanged; this branch was not run on an EV6.
+
 ## Changes in ev6.8
 
 The owner confirmed ev6.7 reads Kia's recirculation ON/OFF correctly but never shows a learned command.

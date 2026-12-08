@@ -285,6 +285,45 @@ public class VehiclePageTest {
         check("preconditioning: an unknown indicator (-1) and no request shows off",
                 !CarVehicle.preconditionShown(-1, false, Long.MAX_VALUE, false));
 
+        check("model codes ending in EV are electric, a Santa Fe TM23 is not",
+                CarApi.electric("CVEV.USA.0000.V015.012.260507") && CarApi.electric("CEEV.USA.0000.V015.012.260507")
+                && !CarApi.electric("TM23.USA.0000.V016.010.260903") && !CarApi.electric(null) && !CarApi.electric("EV"));
+        check("CarPlay size follows the panel width: 83 % on a Santa Fe TM23, 100 % on the 12.3 inch panel or an unknown one",
+                CarApi.sizePercent("92,243") == 83 && CarApi.sizePercent("110,292") == 100 && CarApi.sizePercent("120,320") == 100
+                && CarApi.sizePercent("") == 100 && CarApi.sizePercent(null) == 100 && CarApi.sizePercent("x,y") == 100 && CarApi.sizePercent("0,10") == 50);
+        CarVehicle.electric = false;
+        VehiclePage fuel = CarVehicle.describe(new VehiclePage(), "Car", null, false);
+        CarVehicle.electric = true;
+        boolean kept = true;
+        java.util.List<String> body = Arrays.asList(CarVehicle.BODY_ROWS);
+        for (VehiclePage.Item item : fuel.items())
+            kept &= body.contains(item.id) ? complete.item(item.id) == null : complete.item(item.id) != null && complete.item(item.id).iid == item.iid;
+        java.util.Set<Long> fuelIids = new java.util.HashSet<Long>();
+        for (VehiclePage.Item item : fuel.items()) fuelIids.add(item.iid);
+        Map<String, Object> shut = CarVehicle.bodyValues(new int[] { 0, 0, 0, 0, 0, 0, 0, 0, 0, 0 }, 2, 0f, true);
+        Map<String, Object> busy = CarVehicle.bodyValues(new int[] { 1, 1, 1, 1, 1, 0, 0, 1, 1, 0 }, 1, 4.827f, false);
+        Map<String, Object> early = CarVehicle.bodyValues(null, -1, Float.NaN, true);
+        check("a car that isn't electric has the Body rows, each with its own identity, and the electric page has none",
+                fuel.item("doors") != null && fuel.item("speed") != null && fuelIids.size() == fuel.items().size());
+        check("body rows: all shut and locked with the brake on; two doors and the trunk open, unlocked, brake off, 5 km/h",
+                "Closed".equals(shut.get("doors")) && "Locked".equals(shut.get("locks")) && "Closed".equals(shut.get("trunk"))
+                && "On".equals(shut.get("park_brake")) && "0 mph".equals(shut.get("speed"))
+                && "Open: front left, rear right".equals(busy.get("doors")) && "Unlocked".equals(busy.get("locks"))
+                && "Open".equals(busy.get("trunk")) && "Off".equals(busy.get("park_brake")) && "5 km/h".equals(busy.get("speed")));
+        check("body rows: before the car has answered, every row is blank rather than wrong",
+                VehiclePage.NONE.equals(early.get("doors")) && VehiclePage.NONE.equals(early.get("locks")) && VehiclePage.NONE.equals(early.get("trunk"))
+                && VehiclePage.NONE.equals(early.get("park_brake")) && VehiclePage.NONE.equals(early.get("speed"))
+                && "1 unlocked".equals(CarVehicle.bodyValues(new int[] { 1, 0, 0, 0, 0, 0, 0, 0, 0, 0 }, 0, -1f, true).get("locks")));
+        check("a car without a traction battery has no battery, range or charging rows, and the other rows keep their identities",
+                kept && fuel.item("battery") == null && fuel.item("range") == null && fuel.item("precondition") == null
+                && fuel.item("charge_status") == null && fuel.item("charge_port_open") == null
+                && fuel.item("odometer").valueIid() == 20643 && fuel.item("wheel_heat") != null);
+
+        check("drive log: a BCM listener call is named and logged once per change, an unnamed or out-of-range one is safe",
+                "BCM doors 0 1".equals(CarVehicle.bodyLine(2, new int[] { 0, 1 })) && CarVehicle.bodyLine(2, new int[] { 0, 1 }) == null
+                && "BCM doors 1 1".equals(CarVehicle.bodyLine(2, new int[] { 1, 1 })) && "BCM call22".equals(CarVehicle.bodyLine(22, new int[0]))
+                && CarVehicle.bodyLine(99, new int[0]) == null && CarVehicle.bodyLine(-1, new int[0]) == null);
+
         VehicleState.page = null;
         System.out.println(fails == 0 ? "ALL OK" : fails + " FAILED");
         System.exit(fails == 0 ? 0 : 1);

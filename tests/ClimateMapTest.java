@@ -130,6 +130,9 @@ public class ClimateMapTest {
         check("intake requests distinguish recirculate from learned fresh-air command", cmds(one(ClimateMap.RECIRCULATION, true), now).equals("[intake(recirculate)]")
                 && cmds(one(ClimateMap.RECIRCULATION, false), now).equals("[intake(fresh)]"));
         check("unknown intake feedback does not falsely show fresh air", !ClimateMap.toCarPlay(car(1, 0, 0, 0, 0, 4, 2, 77, 0)).containsKey(ClimateMap.RECIRCULATION));
+        ClimateMap.zeroIsFresh = true;
+        check("a car that isn't electric reports fresh air as 0", Boolean.FALSE.equals(ClimateMap.toCarPlay(car(1, 0, 0, 0, 0, 4, 2, 77, 0)).get(ClimateMap.RECIRCULATION)));
+        ClimateMap.zeroIsFresh = false;
         check("SYNC on 2, off 1", cmds(one(ClimateMap.ZONES_SYNCED, true), now).equals("[vr(22, 2, 0)]")
                 && cmds(one(ClimateMap.ZONES_SYNCED, false), now).equals("[vr(22, 1, 0)]"));
         check("AUTO and defrost", cmds(one(ClimateMap.AUTO_CLIMATE, true), now).equals("[vr(8, 1, 0)]")

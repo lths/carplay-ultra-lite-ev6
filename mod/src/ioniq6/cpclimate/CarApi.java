@@ -95,6 +95,20 @@ public final class CarApi {
         return product != null && product.startsWith("CVEV.USA.") && product.endsWith(".260507");
     }
 
+    /** Battery-electric head units have a four-character model code ending in EV (CVEV, CEEV, NEEV). */
+    public static boolean electric(String product) {
+        return product != null && product.length() > 4 && product.charAt(4) == '.' && product.startsWith("EV", 2);
+    }
+
+    /** CarPlay size in % for a panel of "height,width" mm (ro.product.opt.lcdsize): iOS draws by density, and the
+     *  bottom dock was laid out on the 12.3 inch panel (292 mm wide). A Santa Fe TM23's is 243 mm: 83 %. */
+    // shortcut: assumes 1920 pixels across, as on every Gen5W wide panel; upgrade when a panel with another width appears
+    public static int sizePercent(String lcdsize) {
+        try {
+            int width = Integer.parseInt(lcdsize.substring(lcdsize.indexOf(',') + 1).trim());
+            return Math.max(50, Math.min(100, (width * 100 + 146) / 292));
+        } catch (RuntimeException unknown) { return 100; }
+    }
     /** No unchecked climate selector is sent when a firmware changes or omits a flag. */
     public static List<String> climateFlagMismatches() {
         return climateFlagMismatches(CarApi.class.getClassLoader());

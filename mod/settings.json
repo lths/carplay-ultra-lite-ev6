@@ -6,7 +6,27 @@
    "type": "toggle",
    "default": true,
    "title": "CarPlay Ultra",
-   "description": "The CarPlay theme (Aston Martin DBX look), its wallpapers and Themes page, and a climate panel per seat. Needs the E-GMP CarPlay EV Routing mod with its CarPlay theme on, and after turning it on: forget the car on the iPhone (Settings > General > CarPlay) and pair again. Off: CarPlay climate only, in the classic CarPlay layout; then also turn the EV Routing mod's CarPlay theme off, or CarPlay can stay black. Restart the head unit afterwards.",
+   "description": "The CarPlay theme (Aston Martin DBX look), its wallpapers and Themes page, and a climate panel per seat. On electric (E-GMP) cars it needs the E-GMP CarPlay EV Routing mod with its CarPlay theme on; on other cars it stays off unless the next setting is on. In both cases, after turning it on: forget the car on the iPhone (Settings > General > CarPlay) and pair again. Off: CarPlay climate only, in the classic CarPlay layout; then also turn the EV Routing mod's CarPlay theme off, or CarPlay can stay black. Restart the head unit afterwards.",
+   "apply": "restart"
+  },
+  {
+   "key": "carplay_ultra_other_cars",
+   "type": "toggle",
+   "default": false,
+   "title": "CarPlay Ultra on cars that aren't electric",
+   "description": "Experimental; seen working on a Santa Fe TM23 (USA 260903) with wireless CarPlay. Turns CarPlay Ultra on for a car without the E-GMP CarPlay EV Routing mod. Needs CarPlay Ultra on, and the Wireless CarPlay mod with both Shared CarPlay identity and CarPlay start session on: without them CarPlay does not start. Afterwards forget the car on the iPhone (Settings > General > CarPlay) and pair again. Restart the head unit afterwards.",
+   "apply": "restart"
+  },
+  {
+   "key": "dock_position",
+   "type": "choice",
+   "default": "bottom",
+   "title": "CarPlay dock position",
+   "description": "Bottom: the dock has the climate bar (a temperature at each end). Side: CarPlay's usual dock at the screen's edge, without the climate bar; choose it if the clock, signal and battery are hidden behind the dock's app icons. Restart the head unit afterwards.",
+   "options": [
+    {"value": "bottom", "title": "Bottom, with the climate bar"},
+    {"value": "side", "title": "Side, without the climate bar"}
+   ],
    "apply": "restart"
   },
   {
@@ -106,6 +126,14 @@
    "default": false,
    "title": "Only CarPlay's volume slider in CarPlay (experiment)",
    "description": "While CarPlay is on the screen, the volume knob and the steering wheel's volume buttons change the volume without the head unit's own volume pop-up, so only CarPlay's slider shows. Needs \"Car volume in CarPlay\" on. Everywhere else the volume works and looks as always. An experiment: it answers the volume keys inside the car's system software; if the volume keys ever misbehave, turn it off and restart. Restart the head unit afterwards.",
+   "apply": "restart"
+  },
+  {
+   "key": "carplay_no_climate_popup",
+   "type": "toggle",
+   "default": false,
+   "title": "No climate pop-up in CarPlay (experiment)",
+   "description": "While CarPlay is on the screen, the head unit's own climate pop-up (temperature, fan and the like) is not shown, since CarPlay shows the change itself. Everywhere else the pop-up shows as always. Tested on a Santa Fe TM23 only; the seat heating pop-up is not covered. Restart the head unit afterwards.",
    "apply": "restart"
   },
   {

@@ -33,7 +33,7 @@ final class CarClimate extends Thread implements VehicleState.Car {
     static final String VR_SERVICE = "com.hkmc.vr", VR_IFACE = "com.hkmc.vr.IVRService";
     /** BCMService listener calls (valid because its fingerprint is checked before registering) */
     static final int BCM_LAST_CALL = 0x37;
-    static final int ON_TELE_HEATING = 0x14, ON_DIGITAL_KEY_DATA = 0x25, ON_MODEM_INFO = 0x27;
+    static final int ON_DOOR_ALL = 2, ON_TELE_HEATING = 0x14, ON_DIGITAL_KEY_DATA = 0x25, ON_MODEM_INFO = 0x27;
     /** the rear_defrost setting (CpClimate) */
     static volatile boolean rearDefrost;
 
@@ -93,6 +93,8 @@ final class CarClimate extends Thread implements VehicleState.Car {
      */
     static final class Body extends Binder {
         volatile int defogger = -1, wheel = -1;
+        /** onDoorAllStateChanged's ints as last sent (CarVehicle.bodyValues reads them), null before the first call */
+        volatile int[] doors;
 
         @Override
         protected boolean onTransact(int code, Parcel data, Parcel reply, int flags) {
@@ -113,6 +115,12 @@ final class CarClimate extends Thread implements VehicleState.Car {
                     int d = data.readInt();
                     wheel = w;
                     defogger = d;
+                } else if (code == ON_DOOR_ALL || CarVehicle.driveLog) {
+                    int[] v = new int[Math.min(data.dataAvail() / 4, 20)];
+                    for (int i = 0; i < v.length; i++) v[i] = data.readInt();
+                    if (code == ON_DOOR_ALL) doors = v;
+                    // test aid: every other call's ints (a boolean is one, a long two) go to the drive log
+                    if (CarVehicle.driveLog) CarVehicle.bodyEvent(code, v);
                 }
             } catch (Throwable t) {
                 // a call we can't read: answer it all the same
@@ -203,6 +211,10 @@ final class CarClimate extends Thread implements VehicleState.Car {
         commands.add(new ClimateMap.Command(ClimateMap.WHEEL, on ? 1 : 0, 0, 0));
     }
 
+    int[] doors() {
+        return body.doors;
+    }
+
     Map<String, Object> comfortValues() {
         Map<String, Object> values = new java.util.LinkedHashMap<String, Object>();
         values.put("driver_seat_status", ClimateMap.seatText(seatFeedbackFresh() ? driverSeatState : -1) + (driverSeatOption == 6 ? "" : " (ventilation unavailable)"));
@@ -260,6 +272,9 @@ final class CarClimate extends Thread implements VehicleState.Car {
     boolean send(ClimateMap.Command c) throws Exception {
         if (c.kind == ClimateMap.INTAKE) {
             if (!climateFlagsOk) throw new IllegalStateException("intake flags not verified");
+            // a Santa Fe TM23 (260903) took neither the voice command 11/1 nor the front control 11/1, and its climate
+            // screen has no button to learn from: recirculation is display-only on cars that aren't electric
+            if (ClimateMap.zeroIsFresh) throw new IllegalStateException("this car takes no intake command from the head unit");
             if (c.a == 1) return send(new ClimateMap.Command(ClimateMap.VR, F_INTAKE, 1, 0));
             int current = IntakeLearning.read();
             if (current == 2) return false;
@@ -454,7 +469,8 @@ final class CarClimate extends Thread implements VehicleState.Car {
         r.ac = status(F_AC);
         r.defrost = status(F_DEFROST);
         r.intake = status(F_INTAKE);
-        intakeState = r.intake == 1 ? 1 : r.intake == 2 ? 2 : -1;
+        // a Santa Fe TM23 reports fresh air as 0 (seen 2026-11-29); the electric cars as 2
+        intakeState = r.intake == 1 ? 1 : r.intake == 2 || (r.intake == 0 && !CarVehicle.electric) ? 2 : -1;
         intake.feedback(intakeState);
         r.fan = status(F_FAN);
         r.mode = status(F_MODE);

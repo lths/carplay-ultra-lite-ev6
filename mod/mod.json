@@ -18,6 +18,13 @@
       ],
       "region": "USA",
       "firmware": "260507"
+    },
+    {
+      "model": [
+        "TM23"
+      ],
+      "region": "USA",
+      "firmware": "260903"
     }
   ],
   "hooks": {
@@ -36,7 +43,8 @@
     },
     "native": {
       "libCarPlayCore.so": [
-        "recipes/carplay-climate-m1.recipe"
+        "recipes/carplay-climate-m1.recipe",
+        "recipes/carplay-climate-m1-ef49c09b.recipe"
       ]
     }
   },

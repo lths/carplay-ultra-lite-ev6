@@ -44,7 +44,9 @@ final class CarVehicle extends Thread implements VehiclePage.Listener {
     static final long PERIOD_MS = 5000;
     static final String LIGHTS_REQUEST = "cpc-lights-req", LIGHTS_STATE = "cpc-lights-state";
     static final String S_CAR = "Vehicle", S_LIGHTS = "Ambient light", S_OPEN = "Head unit";
-    static final String S_COMFORT = "Comfort", S_CHARGING = "Charging";
+    static final String S_COMFORT = "Comfort", S_CHARGING = "Charging", S_BODY = "Body";
+    /** Rows a Santa Fe TM23 (260903) was seen to report, 2026-12-05; only on cars that aren't electric (untested there). */
+    static final String[] BODY_ROWS = { "doors", "locks", "trunk", "park_brake", "speed" };
     // Reserve the removed Radio/resume slot so subsequent readings and shortcuts keep their IIDs.
     static final String[] LEGACY_ROWS = { "open_home", "battery", "precondition", "range", "odometer", "lights",
             "open_lights", "open_hmgapi", "open_nemesis", null, "open_ev", "open_vehicle_settings", "version" };
@@ -68,6 +70,7 @@ final class CarVehicle extends Thread implements VehiclePage.Listener {
     static final String PRECOND_STATE = "cpc-precond-state";
     static final String HEV = "com.hkmc.micom.hev", HEV_IFACE = "com.hkmc.hev.IHEVService";
     static final String BCM = "com.hkmc.micom.bcm";
+    static final String SYSTEM = "com.hkmc.micom.system", SYSTEM_IFACE = "com.hkmc.micom.ISystemService";
     /** how long the switch keeps what was just pressed, while Launchpad and the root service catch up */
     static final long PRECOND_HOLD_MS = 8000;
     static final long LIGHTS_HOLD_MS = 4000;
@@ -85,7 +88,7 @@ final class CarVehicle extends Thread implements VehiclePage.Listener {
     private Intent launchpad;
     private volatile long precondAskedAt, lightsAskedAt;
     private volatile boolean precondAskedOn;
-    private int txCondIndicator = -1, txHevStatus = -1;
+    private int txCondIndicator = -1, txHevStatus = -1, txEpb = -1, txSpeedMph = -1, txSpeedKmh = -1;
     private int txOdometer = -1, txRange = -1, txSoc = -1, txChargeStatus = -1, txChargeFinish = -1, txChargeTime = -1, txUnit = -1;
     private final int[] txTyres = { -1, -1, -1, -1 };
     private final VehicleEvents events = new VehicleEvents();
@@ -122,6 +125,15 @@ final class CarVehicle extends Thread implements VehiclePage.Listener {
             { BCM, CarApi.BCM, "getSocStatus", "()I" }, { BCM, CarApi.BCM, "getHsOpnClsState", "()I" },
             { BCM, CarApi.BCM, "getVehicleSlopeState", "()I" }, { BCM, CarApi.BCM, "getSunRoofOpnSta", "()I" },
             { USM, CarApi.USM, "getTireAirPressure", "()I" },
+            // TM23 260903: the value getters behind LIVI's units, gear and speed fields
+            { BCM, CarApi.BCM, "getEngineStatus", "()Z" }, { BCM, CarApi.BCM, "getSpeedUnit", "()I" },
+            { BCM, CarApi.BCM, "getOpnClsState_SBCM", "()I" }, { BCM, CarApi.BCM, "getBrakeFluidSw", "()I" },
+            { BCM, CarApi.BCM, "getClutchStatus", "()I" },
+            { USM, CarApi.USM, "getDistanceSpeedUnit", "()I" }, { USM, CarApi.USM, "getTemperatureUnit", "()I" },
+            { USM, CarApi.USM, "getFuelEfficiencyUnitKm", "()I" }, { USM, CarApi.USM, "getFuelEfficiencyUnitMile", "()I" },
+            { CarClimate.DATC, CarApi.DATC, "getTemperatureUnit", "()I" },
+            { SYSTEM, SYSTEM_IFACE, "getVehicleSpeed", "()I" }, { SYSTEM, SYSTEM_IFACE, "getGearPStatus", "()I" },
+            { SYSTEM, SYSTEM_IFACE, "getParkingBrakeStatus", "()I" },
     };
     private final int[] driveTx = new int[DRIVE_PROBES.length];
     private String driveLast;
@@ -130,15 +142,19 @@ final class CarVehicle extends Thread implements VehiclePage.Listener {
      * The page's fixed schema. The legacy have argument no longer removes optional rows: their IDs must
      * match tools/MkVspi.java even when an optional app is absent. Actions still use the installed-app lookup.
      */
+    /** false on a car without a traction battery: its page has no battery, range or charging rows (their iids stay unused) */
+    static volatile boolean electric = true;
     static VehiclePage describe(VehiclePage page, String model, java.util.Set<String> have, boolean lightsOn) {
         page.sectionName(S_CAR, model);
         page.tile(S_CAR, "car").tile(S_LIGHTS, "lightbulb").tile(S_OPEN, "square.grid.2x2");
         // Keep the complete schema even when an optional app is absent. Removing rows changes the iids
         // the phone cached at connect, putting e.g. odometer values under the range label.
         page.button(S_CAR, "open_home", "Car home screen", "house");
-        page.line(S_CAR, "battery", "Battery", "battery.100");
-        page.toggle(S_CAR, "precondition", "Battery preconditioning", "thermometer.medium", false);
-        page.line(S_CAR, "range", "Range", "gauge");
+        if (electric) {
+            page.line(S_CAR, "battery", "Battery", "battery.100");
+            page.toggle(S_CAR, "precondition", "Battery preconditioning", "thermometer.medium", false);
+            page.line(S_CAR, "range", "Range", "gauge");
+        }
         page.line(S_CAR, "odometer", "Odometer", "speedometer");
         page.toggle(S_LIGHTS, "lights", "Lights follow the music", "light.max", lightsOn);
         page.button(S_LIGHTS, "open_lights", "Light Vibes", "slider.horizontal.3");
@@ -162,18 +178,57 @@ final class CarVehicle extends Thread implements VehiclePage.Listener {
                 { "charge_range", "Range", "gauge" }, { "charge_connection", "Connection", "powerplug" },
                 { "charge_power", "Charging power", "bolt" }, { "charge_remaining", "Time remaining", "clock" },
                 { "charge_conditioning", "Battery conditioning", "thermometer.medium" }, { "charge_data", "Charging data", "info.circle" } };
-        for (String[] row : charging) page.line(S_CHARGING, row[0], row[1], row[2]);
-        page.button(S_CHARGING, "charge_port_open", "Open charge port", "powerplug");
-        page.button(S_CHARGING, "charge_port_close", "Close charge port", "powerplug");
-        page.line(S_CHARGING, "charge_port_request", "Charge-port request", "info.circle");
+        if (electric) {
+            for (String[] row : charging) page.line(S_CHARGING, row[0], row[1], row[2]);
+            page.button(S_CHARGING, "charge_port_open", "Open charge port", "powerplug");
+            page.button(S_CHARGING, "charge_port_close", "Close charge port", "powerplug");
+            page.line(S_CHARGING, "charge_port_request", "Charge-port request", "info.circle");
+        }
+        if (!electric) {
+            page.line(S_BODY, "doors", "Doors", "car");
+            page.line(S_BODY, "locks", "Door locks", "lock");
+            page.line(S_BODY, "trunk", "Trunk", "shippingbox");
+            page.line(S_BODY, "park_brake", "Parking brake", "parkingsign");
+            page.line(S_BODY, "speed", "Speed", "speedometer");
+            page.pinSection(S_BODY, VehiclePage.BASE + 0x3000);
+            for (int i = 0; i < BODY_ROWS.length; i++) page.pinItem(BODY_ROWS[i], VehiclePage.BASE + 0x3100 + 16L * i);
+        }
         page.pinSection(S_CAR, VehiclePage.BASE).pinSection(S_LIGHTS, VehiclePage.BASE + 16)
                 .pinSection(S_OPEN, VehiclePage.BASE + 32).pinSection(S_COMFORT, VehiclePage.BASE + 0x1000)
                 .pinSection(S_CHARGING, VehiclePage.BASE + 0x2000);
         for (int i = 0; i < LEGACY_ROWS.length; i++)
-            if (LEGACY_ROWS[i] != null) page.pinItem(LEGACY_ROWS[i], 20576L + 16L * i);
+            if (LEGACY_ROWS[i] != null && page.item(LEGACY_ROWS[i]) != null) page.pinItem(LEGACY_ROWS[i], 20576L + 16L * i);
         for (int i = 0; i < COMFORT_ROWS.length; i++) page.pinItem(COMFORT_ROWS[i], VehiclePage.BASE + 0x1100 + 16L * i);
-        for (int i = 0; i < CHARGING_ROWS.length; i++) page.pinItem(CHARGING_ROWS[i], VehiclePage.BASE + 0x2100 + 16L * i);
+        for (int i = 0; i < CHARGING_ROWS.length; i++) if (page.item(CHARGING_ROWS[i]) != null) page.pinItem(CHARGING_ROWS[i], VehiclePage.BASE + 0x2100 + 16L * i);
         return page;
+    }
+
+    /**
+     * The Body rows' texts. doors: IBCMListener.onDoorAllStateChanged's ten ints, or null before the car sent them.
+     * Their order was worked out from one TM23 log, not from code: 0-3 unlocked and 4-7 open for front left, front
+     * right, rear left, rear right; 8 trunk open. epb: IBCMService.getEpbStatus, 2 applied, 1 released (same log).
+     */
+    static Map<String, Object> bodyValues(int[] doors, int epb, float speed, boolean miles) {
+        Map<String, Object> v = new LinkedHashMap<String, Object>();
+        String[] names = { "front left", "front right", "rear left", "rear right" };
+        String open = "";
+        int unlocked = 0;
+        if (doors != null && doors.length >= 9) {
+            for (int i = 0; i < 4; i++) {
+                if (doors[4 + i] == 1) open += (open.isEmpty() ? "Open: " : ", ") + names[i];
+                if (doors[i] == 1) unlocked++;
+            }
+            v.put("doors", open.isEmpty() ? "Closed" : open);
+            v.put("locks", unlocked == 0 ? "Locked" : unlocked == 4 ? "Unlocked" : unlocked + " unlocked");
+            v.put("trunk", doors[8] == 1 ? "Open" : "Closed");
+        } else {
+            v.put("doors", VehiclePage.NONE);
+            v.put("locks", VehiclePage.NONE);
+            v.put("trunk", VehiclePage.NONE);
+        }
+        v.put("park_brake", epb == 2 ? "On" : epb == 1 ? "Off" : VehiclePage.NONE);
+        v.put("speed", Float.isNaN(speed) || speed < 0 ? VehiclePage.NONE : Math.round(speed) + (miles ? " mph" : " km/h"));
+        return v;
     }
 
     static List<String> ids(VehiclePage page) {
@@ -366,6 +421,9 @@ final class CarVehicle extends Thread implements VehiclePage.Listener {
                 fresh.put("odometer", VehiclePage.distance(Math.floor(odometer), miles));
                 CarClimate climate = CarClimate.instance;
                 if (climate != null) fresh.putAll(climate.comfortValues());
+                // a float answer read as its int bits (-1 is NaN): no such call, no speed
+                if (!electric) fresh.putAll(bodyValues(climate == null ? null : climate.doors(), intCall(BCM, CarApi.BCM, txEpb, -1),
+                        Float.intBitsToFloat(intCall(BCM, CarApi.BCM, miles ? txSpeedMph : txSpeedKmh, -1)), miles));
                 if (lights) {
                     String s = firstLine(new File(dir, LIGHTS_STATE));
                     // what was just pressed stands until the root service has applied it and reported back
@@ -426,6 +484,9 @@ final class CarVehicle extends Thread implements VehiclePage.Listener {
         System.arraycopy(tx, 6, txTyres, 0, 4);
         txUnit = CarApi.code(CarApi.USM, "getDistanceSpeedUnit", "()I");
         txCondIndicator = CarApi.code(CarApi.BCM, "getBattCondIndSta", "()I");
+        txEpb = CarApi.code(CarApi.BCM, "getEpbStatus", "()I");
+        txSpeedMph = CarApi.code(CarApi.BCM, "getSpeed_MPHUnit", "()F");
+        txSpeedKmh = CarApi.code(CarApi.BCM, "getSpeed_KMHUnit", "()F");
         txHevStatus = CarApi.code(HEV_IFACE, "getHEVStatus", "(I)I");
         out.log("VEH car calls " + calls() + ", conditioning " + txCondIndicator + "/" + txHevStatus);
         for (String candidate : CarApi.chargingInventory()) out.log("VEH charging candidate " + candidate);
@@ -463,19 +524,55 @@ final class CarVehicle extends Thread implements VehiclePage.Listener {
         }
     }
 
-    /** the drive log's line: the usual readings, then every probe as name=value; written only when it changed */
+    /** IBCMListener calls named in the drive log, by transaction code (the same list on CEEV 260507 and TM23 260903) */
+    static final String[] BODY_CALLS = new String[CarClimate.BCM_LAST_CALL + 1];
+    static {
+        String[] named = { "2=doors", "3=doorLock", "5=ignition", "7=fuelWarn", "12=seatbelt", "13=lamp", "14=parkBrake",
+                "17=driveMode", "18=rcta", "19=gear", "21=rear", "24=engine", "27=speedUnit" };
+        for (String n : named) BODY_CALLS[Integer.parseInt(n.substring(0, n.indexOf('=')))] = n.substring(n.indexOf('=') + 1);
+    }
+    private static final String[] bodyLast = new String[BODY_CALLS.length];
+    private static final java.util.concurrent.ConcurrentLinkedQueue<String> bodyEvents = new java.util.concurrent.ConcurrentLinkedQueue<String>();
+
+    /** "BCM doors 0 1 0" for a listener call and its ints, or null when it repeats that call's last line */
+    static String bodyLine(int code, int[] values) {
+        if (code < 0 || code >= BODY_CALLS.length) return null;
+        StringBuilder b = new StringBuilder("BCM ").append(BODY_CALLS[code] != null ? BODY_CALLS[code] : "call" + code);
+        for (int v : values) b.append(' ').append(v);
+        String line = b.toString();
+        if (line.equals(bodyLast[code])) return null;
+        return bodyLast[code] = line;
+    }
+
+    /** From the BCM listener's binder thread: keeps a changed call, with its time, for the next drive-log write. */
+    static void bodyEvent(int code, int[] values) {
+        String line = bodyLine(code, values);
+        if (line != null && bodyEvents.size() < 500) bodyEvents.add(stamp() + " " + line);
+    }
+
+    private static String stamp() {
+        return new java.text.SimpleDateFormat("MM-dd HH:mm:ss", java.util.Locale.US).format(new java.util.Date());
+    }
+
+    /** the drive log: the BCM listener's calls since the last write, then the usual readings and every probe as
+     *  name=value when that line changed */
     private void driveLog(String seen) {
+        StringBuilder text = new StringBuilder();
+        for (String e; (e = bodyEvents.poll()) != null;) text.append(e).append('\n');
         StringBuilder b = new StringBuilder(seen);
         for (int i = 0; i < DRIVE_PROBES.length; i++) b.append(' ').append(DRIVE_PROBES[i][2]).append('=').append(probe(i));
         String line = b.toString();
-        if (line.equals(driveLast)) return;
-        driveLast = line;
+        if (!line.equals(driveLast)) {
+            driveLast = line;
+            text.append(stamp()).append(' ').append(line).append('\n');
+        }
+        if (text.length() == 0) return;
         File f = new File(dir, DRIVE_LOG);
         if (f.length() > DRIVE_LOG_MAX) return;
         try {
             FileWriter w = new FileWriter(f, true);
             try {
-                w.write(new java.text.SimpleDateFormat("MM-dd HH:mm:ss", java.util.Locale.US).format(new java.util.Date()) + " " + line + "\n");
+                w.write(text.toString());
             } finally {
                 w.close();
             }

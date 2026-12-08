@@ -42,7 +42,7 @@ public final class CpClimate extends ModEntry {
     static final long COPY_DELAY_MS = 5000;
     static final int MAX_LINES = 600;
     /** log entries copied into HMG-API's saved log: the patched SETUP log, ours, DiPO's stream refusals */
-    static final String[] MARKS = { "Setting up session", "cp-climate", "Unsupported stream type" };
+    static final String[] MARKS = { "Setting up session", "cp-climate", "Unsupported stream type", "session ended" };
 
     static ModContext mod;
     static File guard;
@@ -67,6 +67,8 @@ public final class CpClimate extends ModEntry {
     public void appLoaded(ModContext m, LoadedApp app) {
         IntakeLearning.appLoaded(m, app);
         StockTrace.install(m, app);
+        ClimatePopup.install(m, app);
+        if ("com.tcc.iap2server".equals(app.packageName)) registerTheme(m);
         if (!DIPO.equals(app.packageName)) return;
         mod = m;
         final android.content.Context context = app.context;
@@ -92,9 +94,19 @@ public final class CpClimate extends ModEntry {
             starts.add(System.currentTimeMillis());
             save(starts);
             // Preserve the existing theme profile and EV6-tested command paths.
-            boolean ultra = m.settingBoolean("carplay_ultra", true);
-            writeSize(dir, "100");
-            writeDock(dir, "1");                                  // the bottom dock with the climate bar
+            // The theme needs a CarPlayStartSession: from the E-GMP EV Routing mod on electric cars, from
+            // wireless-carplay-aa on the others. Without it a Santa Fe TM23's themed session ended at its start.
+            boolean electric = CarApi.electric(IntakeLearning.product());
+            CarVehicle.electric = electric;
+            ClimateMap.zeroIsFresh = !electric;
+            // a car that isn't electric has no EV Routing mod to start the theme: opt-in, with wireless-carplay-aa's start session
+            boolean ultra = m.settingBoolean("carplay_ultra", true)
+                    && (electric || m.settingBoolean("carplay_ultra_other_cars", false));
+            final boolean cluster = ultra;
+            if (!electric) m.log("not an electric car: battery and charging rows and vehicle notifications off, CarPlay Ultra theme "
+                    + (ultra ? "on (carplay_ultra_other_cars)" : "off"));
+            writeSize(dir, String.valueOf(CarApi.sizePercent(property("ro.product.opt.lcdsize"))));
+            writeDock(dir, "side".equals(m.settingString("dock_position", "bottom")) ? "2" : "1"); // bottom: the dock with the climate bar
             writeVersion(dir, "950");                             // receiver version 950.7.1 in /info
             writeFlag(dir, "cpc-extras", true, "LIVI display extras");
             writeCluster(dir, "full");                            // the instrument panel with its plugin (climate overlay)
@@ -130,7 +142,7 @@ public final class CpClimate extends ModEntry {
             VehicleState.mediaControls = media;
             ChargingReader.configuredPowerUnit = m.settingString("charging_power_unit", "unverified");
             ChargingReader.configuredTimeUnit = m.settingString("charging_time_unit", "unverified");
-            VehicleEvents.enabled = m.settingBoolean("vehicle_notifications", true);
+            VehicleEvents.enabled = electric && m.settingBoolean("vehicle_notifications", true);
             VehicleState[] state = new VehicleState[1];
             VsChannel[] lanes = new VsChannel[2];
             for (int lane = 0; lane < 2; lane++) lanes[lane] = new VsChannel(lane, dir, log, state, lanes);
@@ -165,7 +177,7 @@ public final class CpClimate extends ModEntry {
                 audio.start();
             }
             // the Ultra experiment: the virtual cluster's video goes here and is thrown away
-            if (ultra) new ClusterSink(log).start();
+            if (cluster) new ClusterSink(log).start();
             VideoUi.out = log;
             VideoUi.enabled = (extraBits & 1) != 0;
             if (VideoUi.enabled) {
@@ -293,6 +305,11 @@ public final class CpClimate extends ModEntry {
 
     /** Called by the optional player through its narrow reflection bridge. */
     public static boolean videoAllowed() { return VideoUi.enabled && ParkedVideo.allowed(); }
+
+    static String property(String name) {
+        try { return (String) Class.forName("android.os.SystemProperties").getMethod("get", String.class).invoke(null, name); }
+        catch (Throwable missing) { return ""; }
+    }
 
     /** the CarPlay size setting, for the native /info hook (files/cpc-size, 50-100 %) */
     static void writeSize(File dir, String size) {
@@ -426,6 +443,26 @@ public final class CpClimate extends ModEntry {
             mod.log(what + " on (experiment)");
         } catch (Exception e) {
             f.delete();
+        }
+    }
+
+    /**
+     * CarPlay Ultra on a car that isn't electric: names the theme to the phone through the wireless mod's
+     * identification service (the electric cars get it from the EV Routing mod). In iap2server, where that
+     * mod builds the identification. Reflection: its classes are not on this mod's compile path.
+     */
+    static void registerTheme(ModContext m) {
+        if (CarApi.electric(IntakeLearning.product())) return;                 // the EV Routing mod registers it there
+        if (!m.settingBoolean("carplay_ultra", true) || !m.settingBoolean("carplay_ultra_other_cars", false)) return;
+        try {
+            Object identity = m.use("wireless-carplay-aa", "carplay-identification");
+            ClassLoader cl = identity.getClass().getClassLoader();
+            Class<?> theme = cl.loadClass("hmgapi.mods.wireless.api.CarPlayIdentification$ThemeIdentity");
+            cl.loadClass("hmgapi.mods.wireless.api.CarPlayIdentification").getMethod("registerTheme", String.class, theme)
+                    .invoke(identity, m.id, theme.getConstructor(String.class, long.class, String.class).newInstance("44C9FA31EC", 985L, "19.0"));
+            m.log("CarPlay theme 44C9FA31EC:985:19.0 registered with wireless-carplay-aa");
+        } catch (Throwable t) {
+            m.error("CarPlay theme not registered", t);
         }
     }
 

@@ -57,7 +57,7 @@ final class IntakeLearning {
             data.writeInterfaceToken(CarApi.DATC); data.writeInt(11);
             if (!b.transact(code, data, reply, 0)) return -1;
             reply.readException(); float raw = reply.readFloat();
-            return raw == 1 ? 1 : raw == 2 ? 2 : -1;
+            return raw == 1 ? 1 : raw == 2 || (raw == 0 && ClimateMap.zeroIsFresh) ? 2 : -1;
         } catch (Throwable unavailable) { return -1; }
         finally { data.recycle(); reply.recycle(); }
     }
