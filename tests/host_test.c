@@ -316,18 +316,22 @@ int main(void) {
         CHECK("a size file that isn't a number: real size", ds2 && ds2->n == 1 && n_of(g(ds2->v[0], "widthPhysical")) == 292);
         m_release(si);
         remove(DIR "cpc-size");
-        f = fopen(DIR "cpc-dock", "w");
-        if (f) { fputs("0\n", f); fclose(f); }
-        si = (Dict *)m_new_dict(0, 0, &cb_dkey, &cb_dval);
-        sd = (Arr *)m_new_arr(0, 0, &cb_arr);
-        sm = display("0d15b1a4-0000-4000-8000-000000000001", 1920, 720, 292, 110);
-        m_append(sd, sm); m_release(sm);
-        k = str("displays"); m_set(si, k, sd); m_release(k); m_release(sd);
-        cpc_info_hook(si);
-        ds2 = g(si, "displays");
-        const Arr *va2 = ds2 && ds2->n == 1 ? g(ds2->v[0], "viewAreas") : 0;
-        CHECK("dock setting 0 (auto): viewAreaStatusBarEdge 0", va2 && va2->n == 1 && n_of(g(va2->v[0], "viewAreaStatusBarEdge")) == 0);
-        m_release(si);
+        const Arr *va2;
+        for (int edge = 0; edge <= 2; edge += 2) {
+            f = fopen(DIR "cpc-dock", "w");
+            if (f) { fprintf(f, "%d\n", edge); fclose(f); }
+            si = (Dict *)m_new_dict(0, 0, &cb_dkey, &cb_dval);
+            sd = (Arr *)m_new_arr(0, 0, &cb_arr);
+            sm = display("0d15b1a4-0000-4000-8000-000000000001", 1920, 720, 292, 110);
+            m_append(sd, sm); m_release(sm);
+            k = str("displays"); m_set(si, k, sd); m_release(k); m_release(sd);
+            cpc_info_hook(si);
+            ds2 = g(si, "displays");
+            va2 = ds2 && ds2->n == 1 ? g(ds2->v[0], "viewAreas") : 0;
+            CHECK(edge == 0 ? "dock setting 0 sets automatic placement" : "dock setting 2 sets side placement",
+                va2 && va2->n == 1 && n_of(g(va2->v[0], "viewAreaStatusBarEdge")) == edge);
+            m_release(si);
+        }
         remove(DIR "cpc-dock");
         f = fopen(DIR "cpc-version", "w");
         if (f) { fputs("1\n", f); fclose(f); }

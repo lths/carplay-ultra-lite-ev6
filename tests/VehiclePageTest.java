@@ -31,11 +31,11 @@ public class VehiclePageTest {
                 .toggle("Ambient light", "lights", "Lights follow the music", "light.max", true)
                 .button("Head unit", "open_hmgapi", "HMG-API", "puzzlepiece.extension");
         p.listener = new VehiclePage.Listener() {
-            public void pressed(String id) {
+            public void pressed(VehicleState owner, String id) {
                 did.add("pressed " + id);
             }
 
-            public void switched(String id, boolean on) {
+            public void switched(VehicleState owner, String id, boolean on) {
                 did.add("switched " + id + " " + on);
             }
         };
@@ -85,6 +85,24 @@ public class VehiclePageTest {
     @SuppressWarnings("unchecked")
     public static void main(String[] a) {
         VehiclePage complete = CarVehicle.describe(new VehiclePage(), "EV6", null, false);
+        VehiclePage withRearHeat = CarVehicle.describe(new VehiclePage(), "EV6", null, false, true);
+        check("rear heat adds live rows and actions without moving existing vehicle IDs",
+                complete.item("rear_left_heat_low") == null && withRearHeat.item("rear_left_heat_low") != null
+                && withRearHeat.item("rear_right_heat_high") != null
+                && complete.items().stream().allMatch(item -> withRearHeat.item(item.id).iid == item.iid));
+        check("rear heat only recognizes the EV6 two-step states", "Off".equals(RearSeatHeat.status(2))
+                && "Low".equals(RearSeatHeat.status(6)) && "High".equals(RearSeatHeat.status(8))
+                && VehiclePage.NONE.equals(RearSeatHeat.status(7)));
+        Map<String, Object> body = new java.util.LinkedHashMap<String, Object>();
+        CarVehicle.bodyValues(body, new int[] { 0, 1, 0, 0, 1, 0, 0, 1, 0, -1 }, 2, 80, true);
+        check("body rows map known door, lock, trunk, brake and speed feedback",
+                "Open: front left, rear right".equals(body.get("doors")) && "1 unlocked".equals(body.get("locks"))
+                && "Closed".equals(body.get("trunk")) && "On".equals(body.get("park_brake")) && "50 mph".equals(body.get("speed")));
+        CarVehicle.bodyValues(body, new int[] { 99, 0, 0, 0, -1, 0, 0, 0, -1, 0 }, 0, Float.NaN, false);
+        check("unknown body values replace old readings with unavailable", body.values().stream().allMatch(VehiclePage.NONE::equals));
+        check("climate popup matching only covers the two observed tags with exact ID",
+                ClimatePopup.matches("ClimateNotification", 15) && ClimatePopup.matches("ClimateNotification_SmartVent", 15)
+                && !ClimatePopup.matches("ClimateNotification_Safety", 15) && !ClimatePopup.matches("ClimateNotification", 16));
         java.util.Set<String> minimalApps = new java.util.HashSet<String>();
         minimalApps.add("open_home");
         VehiclePage minimal = CarVehicle.describe(new VehiclePage(), "EV6", minimalApps, false);
@@ -98,6 +116,10 @@ public class VehiclePageTest {
                 && minimal.item("open_vehicle_settings").valueIid() == 20755 && minimal.item("version").valueIid() == 20771);
         check("the resume shortcut is absent from both page variants",
                 minimal.item("open_radio") == null && complete.item("open_radio") == null);
+        VehiclePage.Item dashboard = minimal.item(CarVehicle.OPEN_DASHBOARD);
+        check("the dashboard shortcut keeps a dedicated IID when optional apps are absent",
+                dashboard != null && dashboard.iid == 20784 && dashboard.kind == VehiclePage.BUTTON
+                && CarVehicle.S_OPEN.equals(dashboard.section));
         java.util.Set<Long> pinned = new java.util.HashSet<Long>();
         for (VehiclePage.Item item : complete.items()) pinned.add(item.iid);
         check("comfort rows have unique identities outside the legacy rows", pinned.size() == complete.items().size()
@@ -105,7 +127,7 @@ public class VehiclePageTest {
         VehicleState.page = complete;
         VehicleState removed = session();
         final int[] staleWrites = { 0 };
-        removed.car = new VehicleState.Car() { public void phoneWrote(Map<Long, Object> w, Map<Long, Object> n) { staleWrites[0]++; } };
+        removed.car = new VehicleState.Car() { public void phoneWrote(VehicleState owner, Map<Long, Object> w, Map<Long, Object> n) { staleWrites[0]++; } };
         List<VehicleState.Out> stale = removed.handle(0, ask("writeRequest", VehicleState.dict(20723L, "Run")));
         check("a cached resume button is rejected without dispatching a car or media action",
                 VehicleState.NO_VALUE == (Long) ((Map<?, ?>) VehicleState.get(inner(stale.get(0)), "errors")).get(20723L)
@@ -196,7 +218,7 @@ public class VehiclePageTest {
         // the switch, with a climate value in the same write, and a car attached
         final List<Map<Long, Object>> toCar = new ArrayList<Map<Long, Object>>();
         vs.car = new VehicleState.Car() {
-            public void phoneWrote(Map<Long, Object> written, Map<Long, Object> now) {
+            public void phoneWrote(VehicleState owner, Map<Long, Object> written, Map<Long, Object> now) {
                 toCar.add(written);
             }
         };

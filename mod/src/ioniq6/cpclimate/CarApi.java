@@ -95,6 +95,12 @@ public final class CarApi {
         return product != null && product.startsWith("CVEV.USA.") && product.endsWith(".260507");
     }
 
+    static String product() {
+        try { return (String) Class.forName("android.os.SystemProperties").getMethod("get", String.class)
+                .invoke(null, "ro.build.product"); }
+        catch (ReflectiveOperationException unavailable) { return ""; }
+    }
+
     /** No unchecked climate selector is sent when a firmware changes or omits a flag. */
     public static List<String> climateFlagMismatches() {
         return climateFlagMismatches(CarApi.class.getClassLoader());

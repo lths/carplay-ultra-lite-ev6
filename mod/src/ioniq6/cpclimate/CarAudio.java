@@ -2,10 +2,12 @@ package ioniq6.cpclimate;
 
 import android.os.IBinder;
 import android.os.Parcel;
+import android.os.SystemClock;
 
+import java.io.File;
 import java.util.LinkedHashMap;
 import java.util.Map;
-import java.util.concurrent.LinkedBlockingQueue;
+import java.util.concurrent.ArrayBlockingQueue;
 
 /**
  * The car's volume and CarPlay's volume as one thing, both ways (setting volume_link).
@@ -71,23 +73,56 @@ final class CarAudio extends Thread {
      * (a call, Siri, the radio), else CarPlay's music. On the car, 2026-11-10: with CarPlay silent the current
      * stream was 33, which has no level (getVolume -1), and the knob's level is not DiPOMUSIC's.
      */
-    private volatile int mainStream = 14;
-
     private final VehicleState[] state;
     private final VsChannel[] lanes;
     private final VsChannel.Log out;
-    /** the session that has been shown the car's levels; the phone's writes count only for it */
-    private volatile VehicleState shown;
-    private volatile boolean muted;
-    private final LinkedBlockingQueue<int[]> sends = new LinkedBlockingQueue<int[]>();
-    private final int[] wanted = new int[LINKS.length];
+    private final File panelLease;
+    private long lastLease;
+    private volatile Readback shown;
+    private volatile VehicleState muteOwner;
+    private final ArrayBlockingQueue<AudioWrite> sends = new ArrayBlockingQueue<AudioWrite>(32);
     private int failures;
 
-    CarAudio(VehicleState[] state, VsChannel[] lanes, VsChannel.Log out) {
+    static final class AudioWrite {
+        final VehicleState owner;
+        final long iid;
+        final int stream, level;
+        AudioWrite(VehicleState owner, long iid, int stream, int level) {
+            this.owner = owner;
+            this.iid = iid;
+            this.stream = stream;
+            this.level = level;
+        }
+
+        boolean matches(VehicleState current, int currentMain) {
+            return owner == current && (iid != VehicleState.VOLUME || stream == currentMain);
+        }
+    }
+
+    private static final class Readback {
+        final VehicleState owner;
+        final int main;
+        final long at;
+        final Map<Long, Object> values;
+        Readback(VehicleState owner, int main, long at, Map<Long, Object> values) {
+            this.owner = owner;
+            this.main = main;
+            this.at = at;
+            this.values = values;
+        }
+
+        boolean allows(VehicleState requester, long iid) {
+            return owner == requester && ProjectionFeedback.ready(SystemClock.elapsedRealtime(), at) && values.containsKey(iid);
+        }
+    }
+
+    CarAudio(VehicleState[] state, VsChannel[] lanes, VsChannel.Log out, File dir) {
         super("cp-climate-audio");
         this.state = state;
         this.lanes = lanes;
         this.out = out;
+        panelLease = new File(dir, ProjectionFeedback.VOLUME);
+        panelLease.delete();
         setDaemon(true);
     }
 
@@ -105,30 +140,60 @@ final class CarAudio extends Thread {
      * What the phone wrote, from VehicleState's thread: volume levels and mute are queued for the car. True if
      * any of the values was one of this class's (CarClimate then doesn't report it as unknown).
      */
-    boolean phoneWrote(Map<Long, Object> written) {
+    boolean phoneWrote(VehicleState owner, Map<Long, Object> written) {
         boolean mine = false;
+        Readback readback = shown;
         for (int i = 0; i < LINKS.length; i++) {
             Object v = written.get(LINKS[i][0]);
             if (v == null) continue;
             mine = true;
             Long pct = OpackCodec.asLong(v);
             if (pct == null || txSet < 0) continue;
-            if (shown == null || shown != state[0]) {
-                out.log("AUDIO volume from the phone ignored: the car's level hasn't been shown to it yet");
+            long iid = LINKS[i][0];
+            if (readback == null || !readback.allows(owner, iid) || !VsChannel.owns(state, owner)) {
+                out.log("AUDIO volume withheld: current feedback unavailable");
                 continue;
             }
-            int level = level(pct);
-            synchronized (wanted) {
-                wanted[i] = level;
-            }
-            sends.add(new int[] { i, level });
+            enqueue(new AudioWrite(owner, iid, iid == VehicleState.VOLUME ? readback.main : (int) LINKS[i][1], level(pct)));
         }
         Object m = written.get(VehicleState.MUTE);
         if (m instanceof Boolean) {
             mine = true;
-            sends.add(new int[] { -1, (Boolean) m ? 1 : 0 });
+            if (readback != null && txMute >= 0 && txUnmute >= 0
+                    && readback.allows(owner, VehicleState.MUTE) && VsChannel.owns(state, owner))
+                enqueue(new AudioWrite(owner, VehicleState.MUTE, -1, (Boolean) m ? 1 : 0));
         }
         return mine;
+    }
+
+    private void enqueue(AudioWrite write) {
+        synchronized (sends) {
+            for (AudioWrite pending : sends) {
+                if (pending.owner != write.owner || pending.iid == write.iid) sends.remove(pending);
+            }
+            if (!sends.offer(write)) out.log("AUDIO write withheld: queue full");
+        }
+    }
+
+    synchronized void projectionEnded() {
+        shown = null;
+        muteOwner = null;
+        sends.clear();
+        panelLease.delete();
+        lastLease = 0;
+    }
+
+    private synchronized void publish(VehicleState owner, int main, Map<Long, Object> fresh, boolean panelReady) throws Exception {
+        if (!VsChannel.owns(state, owner)) return;
+        long now = SystemClock.elapsedRealtime();
+        shown = new Readback(owner, main, now, fresh);
+        if (!panelReady) {
+            panelLease.delete();
+            lastLease = 0;
+        } else if (lastLease == 0 || now - lastLease >= 500) {
+            ProjectionFeedback.publish(panelLease, now);
+            lastLease = now;
+        }
     }
 
     private void startSender() {
@@ -136,26 +201,25 @@ final class CarAudio extends Thread {
             @Override
             public void run() {
                 while (true) {
-                    int[] s;
+                    AudioWrite write;
                     try {
-                        s = sends.take();
+                        write = sends.take();
                     } catch (InterruptedException e) {
                         return;
                     }
                     try {
-                        if (s[0] < 0) {
-                            call(s[1] == 1 ? txMute : txUnmute);
-                            muted = s[1] == 1;
-                            out.log("AUDIO " + (muted ? "muted" : "un-muted") + " for the phone");
-                            continue;
+                        Readback readback = shown;
+                        if (readback == null || !readback.allows(write.owner, write.iid)
+                                || !write.matches(VsChannel.current(state), readback.main)) continue;
+                        if (write.iid == VehicleState.VOLUME && write.stream != currentMainStream()) continue;
+                        if (write.iid == VehicleState.MUTE) {
+                            if (callOwned(write.owner, write.level == 1 ? txMute : txUnmute)) {
+                                muteOwner = write.level == 1 ? write.owner : null;
+                                out.log("AUDIO " + (write.level == 1 ? "muted" : "un-muted") + " for the phone");
+                            }
+                        } else if (callOwned(write.owner, txSet, write.stream, write.level, 0)) {
+                            out.log("AUDIO stream " + write.stream + " set to " + write.level + " for the phone");
                         }
-                        // a slider being dragged writes many levels: only the newest goes to the car
-                        synchronized (wanted) {
-                            if (wanted[s[0]] != s[1]) continue;
-                        }
-                        int stream = LINKS[s[0]][0] == VehicleState.VOLUME ? mainStream : (int) LINKS[s[0]][1];
-                        call(txSet, stream, s[1], 0);
-                        out.log("AUDIO stream " + stream + " set to " + s[1] + " for the phone");
                     } catch (Throwable t) {
                         out.log("AUDIO not sent: " + t);
                     }
@@ -182,17 +246,11 @@ final class CarAudio extends Thread {
                     if (!woken) wake.wait(PERIOD_MS);
                     woken = false;
                 }
-                VehicleState vs = state[0];
+                VehicleState vs = VsChannel.current(state);
                 if (vs == null || !(lanes[0].isOpen() || lanes[1].isOpen())) continue;
                 Map<Long, Object> fresh = new LinkedHashMap<Long, Object>();
                 StringBuilder seen = new StringBuilder();
-                int main = 14;
-                if (txCurrent >= 0) {
-                    int current = call(txCurrent);
-                    int l = current > 0 ? call(txGet, current, 0) : -1;
-                    if (l >= 0 && l <= MAX_LEVEL) main = current;
-                }
-                mainStream = main;
+                int main = currentMainStream();
                 seen.append("main=").append(main).append(' ');
                 for (long[] link : LINKS) {
                     int level = call(txGet, link[0] == VehicleState.VOLUME ? main : (int) link[1], 0);
@@ -200,15 +258,17 @@ final class CarAudio extends Thread {
                     fresh.put(link[0], percent(level));
                     seen.append(link[1]).append('=').append(level).append(' ');
                 }
-                boolean mute = muted || (txUserMute >= 0 && call(txUserMute) != 0);
-                fresh.put(VehicleState.MUTE, mute);
-                seen.append("mute=").append(mute);
+                if (txUserMute >= 0) {
+                    boolean mute = muteOwner == vs || call(txUserMute) != 0;
+                    fresh.put(VehicleState.MUTE, mute);
+                    seen.append("mute=").append(mute);
+                }
                 if (!seen.toString().equals(last)) {
                     last = seen.toString();
                     out.log("AUDIO " + last);
                 }
-                lanes[1].deliver(vs.fromCar(fresh));
-                shown = vs;
+                if (lanes[1].deliver(vs, vs.fromCar(fresh)))
+                    publish(vs, main, fresh, fresh.containsKey(VehicleState.VOLUME) && vs.follows(VehicleState.VOLUME));
                 failures = 0;
             } catch (InterruptedException e) {
                 return;
@@ -218,8 +278,22 @@ final class CarAudio extends Thread {
         }
     }
 
+    private int currentMainStream() throws Exception {
+        int current = txCurrent < 0 ? -1 : call(txCurrent);
+        int level = current > 0 ? call(txGet, current, 0) : -1;
+        return level >= 0 && level <= MAX_LEVEL ? current : 14;
+    }
+
+    private boolean callOwned(VehicleState owner, int code, int... args) throws Exception {
+        return transact(owner, code, args) != null;
+    }
+
     /** a call taking ints and answering an int, a boolean or nothing (0) */
     private int call(int code, int... args) throws Exception {
+        return transact(null, code, args);
+    }
+
+    private Integer transact(VehicleState owner, int code, int... args) throws Exception {
         if (code < 0) throw new IllegalStateException("this firmware has no such call");
         IBinder b = CarClimate.service(SERVICE);
         if (b == null) throw new IllegalStateException("no " + SERVICE);
@@ -227,7 +301,8 @@ final class CarAudio extends Thread {
         try {
             data.writeInterfaceToken(IFACE);
             for (int a : args) data.writeInt(a);
-            b.transact(code, data, reply, 0);
+            if (owner != null && !VsChannel.owns(state, owner)) return null;
+            if (!b.transact(code, data, reply, 0)) throw new IllegalStateException("audio service rejected transaction");
             reply.readException();
             return reply.dataAvail() >= 4 ? reply.readInt() : 0;
         } finally {

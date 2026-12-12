@@ -45,7 +45,7 @@ public final class ChargingReaderTest {
         f.data.clear(); f.data.put("getEVSEStatus", Status.NOT_CHARGING);
         check("an explicit not-charging EVSE enum cannot imply charging", ChargingReader.project(f, "unverified", "unverified").state == ChargingData.State.IDLE);
         check("enum ordinals are never treated as wire values", ChargingReader.enumValue(OrdinalOnly.ONE) == null);
-        ChargingReader reader = new ChargingReader(new VsChannel.Log() { public void log(String s) { } }, "unverified", "unverified");
+        ChargingReader reader = new ChargingReader(message -> {}, "unverified", "unverified");
         Map<Integer, String> map = new HashMap<Integer, String>(); map.put(0, "NOT_CHARGING"); reader.enums.put("CHARGE_STATUS", map);
         check("NaN, infinities and fractional status cannot alias integer zero", reader.symbol(Double.NaN, "CHARGE_STATUS") == null && reader.symbol(Double.POSITIVE_INFINITY, "CHARGE_STATUS") == null && reader.symbol(.1, "CHARGE_STATUS") == null);
         check("a verified numeric enum value resolves by its real code", "NOT_CHARGING".equals(reader.symbol(0, "CHARGE_STATUS")));

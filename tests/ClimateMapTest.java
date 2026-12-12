@@ -248,7 +248,7 @@ public class ClimateMapTest {
         // with a car attached: writes go to it (no LIVI rules), and the phone's value holds while the car catches up
         final List<Map<Long, Object>> sent = new java.util.ArrayList<Map<Long, Object>>();
         vs.car = new VehicleState.Car() {
-            public void phoneWrote(Map<Long, Object> written, Map<Long, Object> state) {
+            public void phoneWrote(VehicleState owner, Map<Long, Object> written, Map<Long, Object> state) {
                 sent.add(written);
             }
         };

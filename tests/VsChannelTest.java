@@ -60,7 +60,7 @@ public class VsChannelTest {
                         && !l.contains("xxxxxxxxxxxxxxxxxxxx"));
         check("a fresh vehicle state for the session", l.contains("VS0 new session"));
         check("the write logged by name", l.contains("phone set driverTargetTemperature to 22.5"));
-        check("closed cleanly", l.contains("closed by the phone after 5 message(s)"));
+        check("closed cleanly", l.contains("transport ended reason=peer_closed messages=5 durationMs="));
         System.out.println(fails == 0 ? "ALL OK" : fails + " FAILED");
         System.exit(fails == 0 ? 0 : 1);
     }

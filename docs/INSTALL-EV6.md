@@ -1,33 +1,80 @@
-# EV6 ev6.8 update and test
+# EV6 ev6.15 update and test
 
-For the owner's existing installation, use **cp-climate-1.3.3-ev6.8-usb.zip**.
-This update corrects the fresh-air learning path that did not save a profile in ev6.7. Kia's app hands the
+For the owner's existing installation, use **cp-climate-1.3.3-ev6.15-usb.zip**.
+This update adds **Keep incoming calls on the CarPlay screen**. Open **EV6 Dashboard** from
+**CarPlay → Vehicle → Head unit** or Kia's app menu.
+The dashboard's **Now Playing** card provides **Previous**, **Play**, **Pause** and **Next**.
+The Home request waits for the first foreground opening of CarPlay. Shared theme registration and HMG-API
+preconditioning remain optional.
+For fresh-air learning, Kia's app hands the
 observed command to CarPlay, which confirms the state change and saves in its own files. It can learn an
 unnamed front selector from a confirmed ON/OFF pair. Charging information, real vehicle notifications and
 Park-only charge-port requests are retained. Automatic audio resume remains removed. The feature coverage and remaining
 prerequisites from the owner's photo are in [EV6-CONTROLS-CHECKLIST.md](EV6-CONTROLS-CHECKLIST.md).
 
-To also update HMG-API/Wireless, use the separate staged **hmg-rc7-upgrade-usb.zip** and follow
-[HMG-RC7-UPGRADE.md](HMG-RC7-UPGRADE.md). In Wireless, **Shared CarPlay identity must be OFF** while the current
-theme-enabled routing mod is installed: those two serializers otherwise patch the same addresses.
+To also update HMG-API and Wireless, use the separate staged **hmg-1.1.0-upgrade-usb.zip**.
+Keep **Shared CarPlay identity OFF** in Wireless while using the legacy themed-routing mod.
+The optional migration to EV Routing 0.5.2 and the shared theme is described in [HMG-UPGRADE.md](HMG-UPGRADE.md).
 
 ## Update
 
 1. Confirm HMG-API is **1.1.0-rc.1 or later**. The new video observer hooks require that version.
 2. Unzip the update USB ZIP. Copy **HMGAPI** and **CarPlayUltraLite-Logs** to the USB stick root.
-3. In HMG-API, select **Check USB updates**, install **CarPlay Ultra-Lite 1.3.3-ev6.8**, apply and restart the unit.
+3. In HMG-API, select **Check USB updates**, install **CarPlay Ultra-Lite 1.3.3-ev6.15**, apply and restart the unit.
    Keep the working official wireless mod and the existing theme-enabled routing mod enabled.
 4. Keep **CarPlay Ultra** on in this mod and the matching **CarPlay theme** on in the routing mod.
 5. Reconnect CarPlay. Remove the installation USB stick while establishing wireless CarPlay.
-   If the Vehicle page still shows **Radio** or **Resume CarPlay audio**, or the Climate controls remain absent, forget the car on both the head unit and the iPhone
-   (**Settings → General → CarPlay**, plus Bluetooth), then pair again to refresh the cached page description.
-   The removed shortcut's old identifier is reserved and has no action in this build.
-6. Check the version under CarPlay's **Vehicle → Head unit** section: **1.3.3-ev6.8**.
+   If CarPlay still shows or opens Apple's **Radio** app, or the Climate controls remain absent, forget the car
+   on both the head unit and the iPhone (**Settings → General → CarPlay**, plus Bluetooth), then pair again to
+   refresh the cached vehicle description.
+6. Check for **1.3.3-ev6.15** under CarPlay's **Vehicle → Head unit** section.
+
+## Incoming calls
+
+1. While parked, connect wireless CarPlay, put it on screen and receive a test call. Confirm that the call
+   appears in CarPlay, then answer or decline it there. For an answered call, confirm both sides can hear.
+2. Disconnect wireless CarPlay with Bluetooth still connected and receive another test call. Confirm Kia's
+   call screen opens and the call can be answered there.
+3. If Kia still takes over during an active wireless CarPlay connection, collect the USB log just after the test.
+   `CALLUI` lines record the decision without caller numbers or Bluetooth addresses. The setting is under
+   **HMG-API → Mods → CarPlay Ultra-Lite → Settings** and takes effect after restarting the head unit.
+
+## Dashboard and split screen
+
+1. Open **EV6 Dashboard** from Kia's **All Menus** or **CarPlay → Vehicle → Head unit**. If the Kia tile is missing,
+   look in **All Menus → Menu → Edit Home Icons**. HMG-API adds the tile automatically when the profile has a free
+   slot. The head unit draws the dashboard, with track metadata and album art from CarPlay's media feed.
+2. Connect CarPlay, start a track, then return to **EV6 Dashboard**. Confirm **Media volume** below the driver
+   temperature and **Navigation volume** below the passenger temperature. Each changes one step of its own
+   CarPlay audio stream. A dash and disabled controls indicate that the app could not read that stream.
+3. In Kia's **Settings → Theme/Layout → Split Screen**, select **HMG-API**. Choose **EV6** if there are multiple
+   HMG-API panels. The widget refreshes when it is added, on its normal Android widget schedule, or when tapped on
+   **↻**. **Dashboard** opens the full head-unit screen. Kia controls whether a split-screen page can appear
+   alongside CarPlay with the selected projection layout.
+4. Try **Seats & wheel**, **Ambient light**, and **Open charge port** while parked. HMG-API may ask you to authorize
+   the command. Ambient colour requires Kia's **Custom colour** setting. **Restore vehicle setting** gives up the
+   ambient-light lease. Use Kia's physical readouts to confirm each effect. **Condition battery** requires the
+   mod's **Battery conditioning through HMG-API** setting.
+5. With a song playing in CarPlay, return to the dashboard and try **Pause**, **Play**, **Next** and **Previous**.
+   Confirm the phone's playback and track details change. Disconnect CarPlay and confirm that the buttons
+   dim, then reconnect and try them again.
+
+If tapping **EV6 Dashboard** in CarPlay displays **EV6 Dashboard unavailable on the head unit**, save the
+`CarPlayUltraLite-Logs/ev6-carplay.log` file. It records when DiPO could not find the dashboard activity.
 
 **Seat ventilation in the Climate app** and **Steering wheel heat in the Climate app** default on in HMG-API → Mods → CarPlay Ultra-Lite → Settings.
 If the wheel widget obscures another button in your iOS Climate layout, switch **Steering wheel heat in the Climate app** off,
 apply and restart; **Vehicle → Comfort → Steering-wheel heat** still uses the working EV6 command.
 **AirPlay video while parked (experimental)** defaults off and has its own restart setting.
+The default preconditioning switch uses the existing Precondition app. To use HMG-API 1.1.0 instead, finish
+any outstanding Precondition request, turn on **Battery conditioning through HMG-API**, and restart.
+Check **Preconditioning request** in the Charging section after a start or stop. The adjacent conditioning
+indicator reports activity from the car.
+
+**CarPlay dock position** defaults to Bottom with climate bar. Side uses the edge and removes that climate bar.
+**Hide duplicate Kia climate pop-ups in CarPlay** defaults off. Enable it and restart to check on the EV6.
+**Rear seat heat in Vehicle** defaults off. Enable it to show low, high and off for each rear seat in **Vehicle → Comfort**.
+With CarPlay on screen, compare **Vehicle → Body** against Kia's displays. Unknown readings appear as a dash.
 
 The update uses the same private author key as ev6.1, UUID `51951394-274a-8d4b-8396-c831913a9a44`.
 Do not uninstall that existing private mod to update it. An upstream copy signed by another author cannot
@@ -56,9 +103,11 @@ be updated with this key; it must be removed before installing this fork.
 6. Real events populate Vehicle's notification history: low SOC, confirmed charging transitions/faults and
    conditioning changes. No test startup entry is posted. Two samples debounce transitions; gaps do not imply completion.
 
-Also check connection behavior: leave CarPlay on Maps or its app grid, disconnect and reconnect, then wait at
-least ten seconds. This mod should not open Now Playing or request audio playback. The iPhone/stock receiver may
-still choose their own startup view; this build sends no connection-time UI or playback command.
+Check startup by disconnecting, reconnecting in the background, waiting at least ten seconds, then opening CarPlay.
+**Open the CarPlay app grid at startup** submits one Home press on the first opening if DiPO exposes that control.
+If Apple Radio still appears, capture the `MEDIA`, `VIDEO CarPlay` and `VS0/VS1 transport` lines from the USB diagnostics.
+The logs record when Home was requested and whether DiPO accepted the key. Confirm the resulting iPhone view on screen.
+Changing this setting requires a restart.
 Confirm **Resume CarPlay audio** is absent from **Vehicle → Head unit**. Its old setting is removed, and any
 previously saved enabled value is ignored. Play audio directly from the desired CarPlay app.
 
@@ -74,9 +123,7 @@ at their last valid settings, without turning the system back on. Use Kia's scre
    “State unavailable” means the required feedback is missing and the command is withheld. Ventilation requires option 6.
    Native Climate ventilation/wheel widgets remain separately switchable in the mod's settings.
 4. Recheck temperature, fan and SYNC, which worked in ev6.1. Check defrost separately; rear defrost requires READY.
-5. Radio source/tuning commands no longer start phone audio or request Now Playing.
-   Integrated radio tuning remains unimplemented, so the DAB message may remain in CarPlay's Radio app.
-   Use Kia's own menu when you want its FM radio.
+5. Reconnect twice and check that the CarPlay app grid appears on startup. Use Kia's own menu for FM radio.
 6. Observe whether the center image still freezes. The lower virtual-cluster frame rate is a test mitigation,
    not a confirmed repair. Themes still do not replace the driver's instrument display.
 
@@ -119,7 +166,9 @@ launch's result and age. `carplayVisible` uses Android's foreground-task snapsho
 video frames are updating. `lastVehicleLaunch` covers this mod's shortcuts; other app launches have no recorded
 shortcut timestamp. If the task snapshot is unavailable, visibility is `unknown`.
 
-The export is a recent log snapshot, not a complete session recording; collect it soon after the test.
+The export is a recent log snapshot. Collect it soon after the test. Video diagnostics include the CarPlay
+session number, start and end, and up to 160 decoder, frame-request and timeout callbacks per connection.
+For a freeze with HMG-API 1.1.0, start **Logs → Record a problem** before reproducing it and note the time.
 If no file appears, use HMG-API → Mods → CarPlay Ultra-Lite → Log, or Logs → Mods → Refresh; photos remain useful.
 The old compatibility Markdown report is not required to proceed.
 
@@ -132,7 +181,8 @@ to the 12 V battery and is not used for traction-battery percentage.
 For an installation missing the theme dependency, the alternative
 **carplay-ultra-lite-ev6-1.3.3-ev6.8-install-usb.zip** contains the private mod and the original signed
 **E-GMP CarPlay EV Routing 0.4.3-ioniq6.15**, plus that routing build's source and notices.
-Install routing first, then CarPlay Ultra-Lite. Its Ioniq 6 suffix also lists EV6 USA 260507 in its signed profiles.
+Install routing first, then CarPlay Ultra-Lite, and apply the ev6.10 update above. The routing package's signed
+profiles include EV6 USA 260507.
 Routing author UUID: `4bec7579-9d68-8e3c-b667-2804d05a20b9`.
 If a routing mod with a different author is already installed, remove it before installing this one;
 its prior settings are removed with it. The existing working wireless mod is retained.

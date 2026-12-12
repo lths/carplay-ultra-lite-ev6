@@ -43,23 +43,26 @@ final class ChargingData {
         return Double.isNaN(n) || Double.isInfinite(n) || n < 0 || n > 7 * 24 * 60 ? null : n;
     }
     static String duration(Double minutes) {
-        if (minutes == null) return VehiclePage.NONE;
+        if (minutes == null) return VehicleReading.NONE;
         int n = (int) Math.ceil(minutes);
         return n < 60 ? n + " min" : n / 60 + " h" + (n % 60 == 0 ? "" : " " + n % 60 + " min");
     }
+    static String label(State state) {
+        return state == State.CHARGING ? "Charging" : state == State.COMPLETE ? "Complete"
+                : state == State.DISCONNECTED ? "Disconnected" : state == State.IDLE ? "Not charging"
+                : state == State.FAULT ? "Charging fault" : "State unavailable";
+    }
+
     static Map<String, Object> values(Sample s, double soc, int range, boolean miles, int conditioning) {
         Map<String, Object> v = new LinkedHashMap<String, Object>();
-        v.put("charge_battery", VehiclePage.percent((float) soc));
-        v.put("charge_range", range >= 0 ? VehiclePage.distance(range, miles) : VehiclePage.NONE);
-        String label = s.state == State.CHARGING ? "Charging" : s.state == State.COMPLETE ? "Complete"
-                : s.state == State.DISCONNECTED ? "Disconnected" : s.state == State.IDLE ? "Not charging"
-                : s.state == State.FAULT ? "Charging fault" : "State unavailable";
-        v.put("charge_status", label);
-        v.put("charge_connection", s.connector == null ? VehiclePage.NONE : s.connector);
+        v.put("charge_battery", VehicleReading.percent((float) soc));
+        v.put("charge_range", range >= 0 ? VehicleReading.distance(range, miles) : VehicleReading.NONE);
+        v.put("charge_status", label(s.state));
+        v.put("charge_connection", s.connector == null ? VehicleReading.NONE : s.connector);
         boolean charging = s.state == State.CHARGING;
-        v.put("charge_power", charging && s.power != null ? String.format(Locale.US, "%.1f kW", s.power) : VehiclePage.NONE);
-        v.put("charge_remaining", charging ? duration(s.minutes) : VehiclePage.NONE);
-        v.put("charge_conditioning", conditioning == 1 ? "Active" : conditioning == 0 ? "Inactive" : VehiclePage.NONE);
+        v.put("charge_power", charging && s.power != null ? String.format(Locale.US, "%.1f kW", s.power) : VehicleReading.NONE);
+        v.put("charge_remaining", charging ? duration(s.minutes) : VehicleReading.NONE);
+        v.put("charge_conditioning", conditioning == 1 ? "Active" : conditioning == 0 ? "Inactive" : VehicleReading.NONE);
         String setup = s.state == State.UNKNOWN ? "Live state not decoded; collect charging log"
                 : !charging ? "Live state received"
                 : !s.powerUnitKnown || !s.timeUnitKnown ? "Confirm power/time units in mod settings"

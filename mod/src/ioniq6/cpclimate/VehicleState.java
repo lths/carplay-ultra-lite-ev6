@@ -50,7 +50,7 @@ final class VehicleState {
 
     /** the real car, when one is attached (CarClimate): it gets what the phone writes */
     interface Car {
-        void phoneWrote(Map<Long, Object> written, Map<Long, Object> now);
+        void phoneWrote(VehicleState owner, Map<Long, Object> written, Map<Long, Object> now);
     }
 
     /** how long a value the phone wrote wins over the car's old one, while the car catches up */
@@ -164,12 +164,24 @@ final class VehicleState {
     VehicleState(VsChannel.Log out) {
         this.out = out;
         Map<Object, Object> initial = (Map<Object, Object>) OpackCodec.decode(VsData.bytes(VsData.VALUES));
-        for (Map.Entry<Object, Object> e : initial.entrySet()) values.put(OpackCodec.asLong(e.getKey()), e.getValue());
-        for (int iid : VsData.WRITABLE) writable.add((long) iid);
-        for (int iid : VsData.SHARED) shared.add((long) iid);
-        for (int i = 0; i < VsData.NOTIFIERS.length; i += 2) notifiers.put((long) VsData.NOTIFIERS[i], (long) VsData.NOTIFIERS[i + 1]);
-        for (int i = 0; i < VsData.NAME_IIDS.length; i++) names.put((long) VsData.NAME_IIDS[i], VsData.NAMES[i]);
-        for (int i = 0; i < VsData.CONTROL_IIDS.length; i++) controls.put((long) VsData.CONTROL_IIDS[i], VsData.CONTROL_NAMES[i]);
+        for (Map.Entry<Object, Object> e : initial.entrySet()) {
+            long iid = OpackCodec.asLong(e.getKey());
+            if (!VehicleDescription.isUnavailableIid(iid)) values.put(iid, e.getValue());
+        }
+        for (int iid : VsData.WRITABLE) if (!VehicleDescription.isUnavailableIid(iid)) writable.add((long) iid);
+        for (int iid : VsData.SHARED) if (!VehicleDescription.isUnavailableIid(iid)) shared.add((long) iid);
+        for (int i = 0; i < VsData.NOTIFIERS.length; i += 2) {
+            long iid = VsData.NOTIFIERS[i];
+            if (!VehicleDescription.isUnavailableIid(iid)) notifiers.put(iid, (long) VsData.NOTIFIERS[i + 1]);
+        }
+        for (int i = 0; i < VsData.NAME_IIDS.length; i++) {
+            long iid = VsData.NAME_IIDS[i];
+            if (!VehicleDescription.isUnavailableIid(iid)) names.put(iid, VsData.NAMES[i]);
+        }
+        for (int i = 0; i < VsData.CONTROL_IIDS.length; i++) {
+            long iid = VsData.CONTROL_IIDS[i];
+            if (!VehicleDescription.isTunerCommand(iid)) controls.put(iid, VsData.CONTROL_NAMES[i]);
+        }
         byte[] acc = VsData.bytes(VsData.ACCESSORIES);
         String model = variant;
         if (model != null && !model.isEmpty()) {
@@ -356,7 +368,7 @@ final class VehicleState {
                 Long iid = OpackCodec.asLong(e.getKey());
                 if (iid != null && paged.owns(iid)) onPage.put(iid, e.getValue());
             }
-            for (Map.Entry<Long, Object> e : paged.phoneWrote(onPage).entrySet()) carSets(e.getKey(), e.getValue(), changed);
+            for (Map.Entry<Long, Object> e : paged.phoneWrote(this, onPage).entrySet()) carSets(e.getKey(), e.getValue(), changed);
         }
         Car c = car;
         if (c == null) {
@@ -371,7 +383,7 @@ final class VehicleState {
                 sent.put(iid, e.getValue());
                 heldSince.put(iid, now);
             }
-            if (!sent.isEmpty()) c.phoneWrote(sent, new TreeMap<Long, Object>(values));
+            if (!sent.isEmpty()) c.phoneWrote(this, sent, new TreeMap<Long, Object>(values));
         }
         List<Out> answers = new ArrayList<Out>();
         answers.add(new Out(lane, wrap(dict("command", "writeResponse", "transactionID", transaction, "errors", results))));
@@ -379,6 +391,8 @@ final class VehicleState {
         if (notify != null) answers.add(notify);
         return answers;
     }
+
+    synchronized boolean follows(long iid) { return followed.contains(iid); }
 
     private Map<Object, Object> control(Map<Object, Object> commands, Object transaction) {
         Map<Object, Object> answered = new LinkedHashMap<Object, Object>();

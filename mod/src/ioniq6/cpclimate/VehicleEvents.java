@@ -12,9 +12,16 @@ final class VehicleEvents {
         Event(String label, String detail, String symbol, int severity) { this.label = label; this.detail = detail; this.symbol = symbol; this.severity = severity; }
     }
     long lastAt = -1;
+    private long session;
     ChargingData.State last = ChargingData.State.UNKNOWN, candidate = ChargingData.State.UNKNOWN;
     int candidateCount, conditioning = -1, conditioningCandidate = -1, conditioningCount;
     boolean lowWarned, criticalWarned;
+
+    void session(long id) {
+        if (id != session) lastAt = -1;
+        session = id;
+    }
+
     List<Event> update(long now, double soc, ChargingData.State state, int condition) {
         List<Event> events = new ArrayList<Event>();
         boolean gap = lastAt < 0 || now < lastAt || now - lastAt > GAP_MS;

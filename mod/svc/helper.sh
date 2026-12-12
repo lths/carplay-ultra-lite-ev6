@@ -16,6 +16,10 @@ REQ=$DIPO/cpc-lights-req
 STATE=$DIPO/cpc-lights-state
 PRECOND=$DIPO/cpc-precond-state
 
+if hmgapid setting-get | grep -Eq '"hmg_conditioning"[[:space:]]*:[[:space:]]*true'; then
+    hmgapid service-start conditioning
+fi
+
 # the Ioniq 6 port (NEMESIS package ambient-sound), then the HMG-API mod
 settings() {
     for d in /data/data/org.gen5w.ambientsound/files/settings /data/data/lightvibes.app/files/settings; do

@@ -26,6 +26,10 @@ esac
     inputs = work / "input.log"
     inputs.write_text("\n".join([
         "[cp-climate] VS1 handshake secret-placeholder",
+        "[cp-climate] VS1 connection from address-placeholder",
+        "[cp-climate] VS1 transport ended reason=peer_closed messages=5 durationMs=87",
+        "[cp-climate] AUDIO volume withheld: current feedback unavailable",
+        "[cp-climate] CALLUI kept incoming call on CarPlay",
         "[other-mod] CAR unrelated-placeholder",
         "[cp-climate] CAR seat feedback BCM 2/2, USM -1/-1, options 6/6",
         "[cp-climate] VS phone set recirculationOn to false",
@@ -46,8 +50,10 @@ esac
     assert "BCM 2/2" in output and "recirculationOn to false" in output and "setFrontClimateControl[11, 0]" in output
     assert "VIDEO" in output and "VEH soc" in output
     assert "MEDIA Play down: Success" in output
+    assert "transport ended reason=peer_closed" in output and "AUDIO volume withheld" in output
+    assert "CALLUI kept incoming call on CarPlay" in output
     assert "VS OPACK lane=1 layer=pluginData" in output
-    assert "secret-placeholder" not in output and "unrelated-placeholder" not in output
+    assert "secret-placeholder" not in output and "unrelated-placeholder" not in output and "address-placeholder" not in output
     inputs.write_text("unrelated log lines only\n")
     export()
     assert (usb / "ev6-carplay.log").read_text() == output, "retain useful diagnostics when the current snapshot has none"

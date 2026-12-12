@@ -34,6 +34,18 @@ public final class EnergyAndIntakeTest {
         e.update(25000, 60, ChargingData.State.COMPLETE, 0);
         check("completion requires confirmed complete state", has(e.update(30000, 60, ChargingData.State.COMPLETE, 0), "Charging complete"));
         check("reconnection after a long gap creates no synthetic completion/start", e.update(100000, 80, ChargingData.State.CHARGING, 0).isEmpty());
+        VehicleEvents reconnect = new VehicleEvents();
+        reconnect.session(1);
+        reconnect.update(0, 60, ChargingData.State.IDLE, 0);
+        reconnect.update(5000, 60, ChargingData.State.CHARGING, 1);
+        reconnect.session(2);
+        check("a quick reconnect establishes a new baseline after an interrupted sample pair",
+                reconnect.update(15000, 60, ChargingData.State.CHARGING, 1).isEmpty());
+        reconnect.update(20000, 60, ChargingData.State.COMPLETE, 0);
+        reconnect.session(2);
+        List<VehicleEvents.Event> next = reconnect.update(25000, 60, ChargingData.State.COMPLETE, 0);
+        check("confirmed transitions within the new connection still notify",
+                has(next, "Charging complete") && has(next, "Battery conditioning stopped"));
         e.update(105000, 80, ChargingData.State.IDLE, 0);
         List<VehicleEvents.Event> stopped = e.update(110000, 80, ChargingData.State.IDLE, 0);
         check("a stopped charge is not labelled complete", has(stopped, "Charging stopped") && !has(stopped, "Charging complete"));
@@ -44,6 +56,8 @@ public final class EnergyAndIntakeTest {
         e = monitor();
         check("low SOC posts one real battery notification", has(e.update(5000, 19.9, ChargingData.State.IDLE, 0), "Battery low"));
         check("SOC jitter and repeated low readings do not spam", e.update(10000, 20.1, ChargingData.State.IDLE, 0).isEmpty() && e.update(15000, 19.9, ChargingData.State.IDLE, 0).isEmpty());
+        e.session(1);
+        check("changing sessions preserves low-SOC warning hysteresis", e.update(16000, 19.9, ChargingData.State.IDLE, 0).isEmpty());
         check("critical SOC escalates once", has(e.update(20000, 9.5, ChargingData.State.IDLE, 0), "Battery very low") && e.update(25000, 9.4, ChargingData.State.IDLE, 0).isEmpty());
         e.update(30000, 25, ChargingData.State.IDLE, 0);
         check("observed recovery rearms a later low-battery event", has(e.update(35000, 19, ChargingData.State.IDLE, 0), "Battery low"));

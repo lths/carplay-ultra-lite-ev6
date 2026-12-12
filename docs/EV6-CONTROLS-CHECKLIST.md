@@ -17,8 +17,10 @@ This list separates implemented functions from remaining work; it does not adver
 | Maximum A/C | Existing ON action combines A/C, recirculation and fan. A separate reversible OEM maximum-A/C mode has not been established. |
 | Recirculation / fresh air | ev6.8 corrects ev6.7's unsuccessful learning path with a local handoff and CarPlay-owned persistence. Unknown front selectors require confirmed stock ON/OFF calls using the same selector. Learning and replay need an on-car check. |
 | Front seat heat / ventilation, wheel heat | Existing native/Comfort controls, preserving the owner's confirmed commands and feedback guards. |
+| Rear-left/right seat heat | Optional **Vehicle → Comfort** rows offer low, high and off. Requires HMG-API's documented two-step equipment option and valid live feedback via the named stock calls. Needs a check on the equipped EV6. |
+| Door, lock, trunk, parking brake and speed | Read-only **Vehicle → Body**. Invalid or missing status values appear as a dash. Needs a check on the EV6. |
 | Volume up/down/mute | Existing CarPlay volume integration and manual media buttons; automatic audio resume remains removed. |
-| Battery preconditioning | Existing Launchpad integration. The last checked unit lacked the app; the new Charging page separately reports the real conditioning indicator. |
+| Battery preconditioning | Launchpad remains the default integration. The last checked unit lacked the app. ev6.10 adds an optional guarded HMG-API 1.1.0 path that shows controller status in Charging beside the car's actual conditioning indicator. |
 | Open / close charge port | ev6.7 adds buttons using `IBCMService.requestChargeLockDoor(boolean)`: false opens, true closes. Exact signature lookup, a fresh Park read and a 5-second rate limit apply. A submitted request is not shown as confirmed physical movement. Needs an owner test. |
 | Live battery / energy information | ev6.7 adds a Charging section with battery %, range, decoded charge state/connection, unit-aware power/time, real conditioning state and data availability. Unmapped states and unverified raw units remain unavailable. |
 
@@ -29,17 +31,30 @@ This list separates implemented functions from remaining work; it does not adver
 | Separate HEAT control | Identify the stock EV6 command and actual feedback; A/C OFF alone is not a verified HEAT command. |
 | Smart Vent, Auto Defog, After-Blow, Air Clean | Establish supported options, settings getters, command enums and persistent-versus-temporary behavior. |
 | Rear HVAC / rear temperature | Confirm actual rear-zone hardware and interface. The current EV6 integration is a two-zone front climate system; rear vents do not establish a controllable rear HVAC zone. |
-| Rear-left/right seat heat | Check installed seat options, valid states and named setters before offering levels. Other cars' rear-seat assumptions are not applied. |
-| Door/lock/trunk/hood status | Map and validate the live getters or the exact listener fields. Unknown enum values cannot be labelled open/closed. |
+| Hood status | Confirm the listener's hood values against the EV6 display. |
 | Lock/unlock, Open/Close All Doors | Identify supported stock commands and guards. “Open doors” must not be assumed to mean unlocking or powered door movement. |
 | Trunk open/close, height levels and speed | Check powered-tailgate equipment, stock request APIs, option limits and movement feedback. |
 | All/per-window movement and 25% ventilation | Verify each window command, position encoding, stop behavior and state feedback. No generic movement enum is inferred from the photo. |
 | Sunroof and sunshade | Check equipment and independent shade actuation, then verify stock commands and positions. |
-| Speed, steering angle, brake and other top-bar values | Some read-only probes exist. Validate units and freshness before adding display rows; these are not required for the three requested features. |
+| Steering angle, brake pedal and other top-bar values | Some read-only probes exist. Validate their units and freshness before offering display rows. |
 
 Charge-port provenance: [HMG-API vehicle commands](https://github.com/Open-HMG/HMG-API/blob/main/docs/vehicle-commands.md)
 and its [EV6 test record](https://github.com/Open-HMG/HMG-API/blob/main/docs/car-test.md).
-The private source adds no custom CAN frames and does not use the HMG vehicle-listener service for these functions.
+## HMG-API bindings in the EV6 Dashboard
+
+| Interface | Dashboard or panel use |
+| --- | --- |
+| `charge_door` | `open` with HMG-API's fresh Park check and five-second rate limit. Physical confirmation is separate. |
+| `seat_heat`, `seat_vent`, `wheel_heat` | Front seat heat/ventilation, rear two-step heat and steering-wheel heat. The menu shows the named seat and wheel readings. |
+| `conditioning` | Start/stop when enabled in mod settings. Ownership and HMG-API guards apply; the live indicator and controller state are displayed separately. |
+| `ambient_light` | Owner-authorized colour and brightness, with an explicit release and automatic yield when the owner changes Kia's light setting. |
+| Named reads | Traction SOC, 12V SOC, Park, conditioning, and seat and wheel states. HMG-API supplies cached or existing listener readings. |
+| Stock media and vehicle interfaces | DiPO's Now Playing widget broadcast supplies title, artist and album art. The existing signature-checked OEM interfaces supply cabin setpoints, range, charging and the two CarPlay volume streams. |
+
+The reviewed catalogue also covers parking guide lines and startup notice dismissal. Those functions are outside
+the dashboard controls. Lock actuation, window/roof and tailgate movement, and HVAC setpoints or audio volume via
+the named command API are absent from the reviewed catalogue. Unverified charging units and OEM Binder readings
+unavailable to the APK appear as a dash or unavailable. [EV6 firmware map](https://github.com/Open-HMG/HMG-API/blob/main/maps/kia/ev6/usa/260507/car.json) · [Vehicle commands](https://github.com/Open-HMG/HMG-API/blob/main/docs/vehicle-commands.md) · [Mod reference](https://github.com/Open-HMG/HMG-API/blob/main/docs/mod-reference.md).
 
 ## Next owner test
 

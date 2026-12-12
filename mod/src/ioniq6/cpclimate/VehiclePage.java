@@ -43,15 +43,15 @@ final class VehiclePage {
     static final long READY = 0, PERFORM = 1;
     static final long MAX_LENGTH = 65535, HIGH_PRIORITY = 1;
     /** shown for a reading the car didn't give */
-    static final String NONE = "—";
+    static final String NONE = VehicleReading.NONE;
 
     static final int LINE = 0, SWITCH = 1, BUTTON = 2;
 
     /** what the phone did on the page; called with VehicleState's lock held, so it must not block */
     interface Listener {
-        void pressed(String id);
+        void pressed(VehicleState owner, String id);
 
-        void switched(String id, boolean on);
+        void switched(VehicleState owner, String id, boolean on);
     }
 
     static final class Item {
@@ -310,7 +310,7 @@ final class VehiclePage {
      * What the phone wrote on the page: tells the listener, and returns what the car sets in answer (a pressed
      * button goes back to Ready).
      */
-    synchronized Map<Long, Object> phoneWrote(Map<Long, Object> written) {
+    synchronized Map<Long, Object> phoneWrote(VehicleState owner, Map<Long, Object> written) {
         Map<Long, Object> back = new LinkedHashMap<Long, Object>();
         Listener l = listener;
         for (Map.Entry<Long, Object> e : written.entrySet()) {
@@ -318,10 +318,10 @@ final class VehiclePage {
             if (it == null) continue;
             if (it.kind == SWITCH && e.getValue() instanceof Boolean) {
                 current.put(it.id, e.getValue());
-                if (l != null) l.switched(it.id, (Boolean) e.getValue());
+                if (l != null) l.switched(owner, it.id, (Boolean) e.getValue());
             } else if (it.kind == BUTTON) {
                 Long action = OpackCodec.asLong(e.getValue());
-                if (action != null && action == PERFORM && l != null) l.pressed(it.id);
+                if (action != null && action == PERFORM && l != null) l.pressed(owner, it.id);
                 back.put(it.valueIid(), READY);
             }
         }
@@ -330,24 +330,6 @@ final class VehiclePage {
 
     // ---- how the car's readings are shown ----
 
-    static final double KM_PER_MILE = 1.609344;
-
-    /**
-     * A battery level in percent; NONE outside 0-100 (the car answers 0 or garbage while its CAN side is asleep).
-     * Rounded down, as the cluster does (the car said 90.5 while the cluster showed 90; 2026-11-10).
-     */
-    static String percent(float soc) {
-        if (Float.isNaN(soc) || soc <= 0f || soc > 100.5f) return NONE;
-        return (int) Math.floor(Math.min(soc, 100f)) + " %";
-    }
-
-    /**
-     * A distance the car gives in km, in the unit the car is set to; NONE for a negative or absurd one. Rounded
-     * down, as the cluster does (17315.8 km is 10,759.6 mi: the cluster showed 10,759).
-     */
-    static String distance(double km, boolean miles) {
-        if (Double.isNaN(km) || km < 0 || km > 2000000) return NONE;
-        long n = (long) Math.floor(miles ? km / KM_PER_MILE : km);
-        return String.format(Locale.US, "%,d %s", n, miles ? "mi" : "km");
-    }
+    static String percent(float soc) { return VehicleReading.percent(soc); }
+    static String distance(double km, boolean miles) { return VehicleReading.distance(km, miles); }
 }

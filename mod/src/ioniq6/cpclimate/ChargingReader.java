@@ -12,11 +12,12 @@ final class ChargingReader {
     final ClassLoader loader = CarApi.hscanLoader();
     final Map<String, Query> queries = new LinkedHashMap<String, Query>();
     final Map<String, Map<Integer, String>> enums = new HashMap<String, Map<Integer, String>>();
-    final VsChannel.Log out;
+    interface Log { void log(String message); }
+    final Log out;
     final String powerUnit, timeUnit;
     String last;
     int logCount;
-    ChargingReader(VsChannel.Log out, String powerUnit, String timeUnit) {
+    ChargingReader(Log out, String powerUnit, String timeUnit) {
         this.out = out; this.powerUnit = powerUnit; this.timeUnit = timeUnit;
         String[] names = { "getChargingStatus", "getChargingFinish", "getRemainChargingTime", "getChargingInfo", "getChargeVCU9Info",
                 "getVCMS_EvsePwrDis", "getCCM_EvseMainsPwr", "getOBC_AcPwrDis", "getChargeRate", "getChargeEVSE", "getEvseStatus", "getEVSEStatus",
@@ -52,7 +53,7 @@ final class ChargingReader {
         if (q == null) return null;
         Parcel data = Parcel.obtain(), reply = Parcel.obtain();
         try {
-            IBinder binder = CarClimate.service(CarApi.HSCAN.equals(q.iface) ? CarApi.HSCAN_SERVICE : CarVehicle.HEV);
+            IBinder binder = OemBinder.service(CarApi.HSCAN.equals(q.iface) ? CarApi.HSCAN_SERVICE : "com.hkmc.micom.hev");
             if (binder == null) return null;
             data.writeInterfaceToken(q.iface);
             if (!binder.transact(q.tx, data, reply, 0)) return null;

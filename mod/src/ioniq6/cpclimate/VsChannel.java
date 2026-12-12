@@ -42,6 +42,7 @@ final class VsChannel extends Thread {
     final VsChannel[] lanes;
     private volatile Socket current;
     private Writer writer;
+    private VehicleState writerOwner;
     volatile ServerSocket server;
 
     /** the open connection's sending half; one at a time, as the cipher counts its frames */
@@ -77,16 +78,20 @@ final class VsChannel extends Thread {
 
     /** true while the phone is connected on this lane */
     synchronized boolean isOpen() {
-        return writer != null;
+        return writer != null && writer.sock == current && !current.isClosed();
+    }
+
+    private synchronized boolean isOpenFor(VehicleState owner) {
+        return isOpen() && writerOwner == owner;
     }
 
     /** sends one message to the phone on this lane; false if the lane has no connection */
-    boolean send(byte[] message) {
+    boolean send(VehicleState owner, byte[] message) {
         Writer w;
         synchronized (this) {
-            w = writer;
+            w = isOpen() && writerOwner == owner ? writer : null;
         }
-        if (w == null) return false;
+        if (w == null || !owns(state, owner)) return false;
         try {
             w.send(pack(ASYNC, COMMAND, 0, message));
             return true;
@@ -98,34 +103,70 @@ final class VsChannel extends Thread {
     }
 
     /** answers go on their own lane, or on the other one if that is all that's open (as LIVI does) */
-    void deliver(List<VehicleState.Out> answers) {
+    boolean deliver(VehicleState owner, List<VehicleState.Out> answers) {
+        if (!owns(state, owner)) return false;
+        if (answers.isEmpty()) {
+            for (VsChannel channel : lanes) if (channel != null && channel.isOpenFor(owner)) return true;
+            return false;
+        }
+        boolean complete = true;
         for (VehicleState.Out a : answers) {
             VsChannel to = lanes[a.lane], other = lanes[1 - a.lane];
-            if ((to == null || !to.send(a.message)) && (other == null || !other.send(a.message))) {
+            if ((to == null || !to.send(owner, a.message)) && (other == null || !other.send(owner, a.message))) {
+                complete = false;
                 out.log("VS no stream left to answer on");
             }
         }
+        return complete && owns(state, owner);
+    }
+
+    static VehicleState current(VehicleState[] state) {
+        synchronized (state) { return state[0]; }
+    }
+
+    static boolean owns(VehicleState[] state, VehicleState owner) {
+        return owner != null && current(state) == owner;
+    }
+
+    void endSession() {
+        synchronized (state) {
+            state[0] = null;
+            for (VsChannel channel : lanes) if (channel != null) channel.closeCurrent();
+        }
+    }
+
+    private synchronized void closeCurrent() {
+        if (current != null) close(current);
+        current = null;
+        writer = null;
+        writerOwner = null;
     }
 
     /**
-     * A session's two lanes connect within moments of each other, so a connection while the other
-     * lane is closed, or has been open a while, starts a new session with a fresh VehicleState.
+     * The initial connections may race. A reconnect on one lane also keeps the state of a
+     * surviving sibling until the projection actually ends.
      */
-    void startSession() {
-        long now = System.currentTimeMillis();
+    VehicleState startSession() { return startSession(null); }
+
+    private VehicleState startSession(Socket socket) {
+        long now = System.nanoTime() / 1000000L;
         // one decision for both lanes, under the shared state's lock: the phone opens them within
         // milliseconds, so whichever comes second joins the session the first one started
         synchronized (state) {
+            if (socket != null && socket != this.current) return null;
             VehicleState current = state[0];
-            if (current != null && now - current.startedAt < SESSION_PAIRING_MS) {
+            VsChannel other = lanes[1 - lane];
+            if (current != null && (now - current.startedAt < SESSION_PAIRING_MS
+                    || other != null && other.isOpenFor(current))) {
                 out.log("VS" + lane + " joins the session's vehicle state");
-                return;
+                return current;
             }
             VehicleState vs = new VehicleState(out);
             vs.car = car;
             vs.startedAt = now;
             state[0] = vs;
             out.log("VS" + lane + " new session: fresh vehicle state");
+            return vs;
         }
     }
 
@@ -139,9 +180,10 @@ final class VsChannel extends Thread {
             out.log("VS" + lane + " listening on port " + (PORT + lane));
             while (true) {
                 final Socket sock = s.accept();
-                Socket old = current;
-                current = sock;
-                if (old != null) close(old);
+                synchronized (this) {
+                    if (current != null) close(current);
+                    current = sock;
+                }
                 new Thread("cp-climate-vs" + lane + "-conn") {
                     @Override
                     public void run() {
@@ -155,13 +197,13 @@ final class VsChannel extends Thread {
     }
 
     void serve(Socket sock) {
-        String who = String.valueOf(sock.getRemoteSocketAddress());
-        out.log("VS" + lane + " connection from " + who);
+        long started = System.nanoTime();
+        String outcome = "closed";
         int logged = 0;
         try {
             byte[] keys = readKeys();
             if (keys == null) {
-                out.log("VS" + lane + " no keys from the SETUP: closed");
+                outcome = "keys_unavailable";
                 return;
             }
             byte[] rd = new byte[32], wr = new byte[32];
@@ -171,10 +213,14 @@ final class VsChannel extends Thread {
             InputStream in = sock.getInputStream();
             OutputStream os = sock.getOutputStream();
             Writer w = new Writer(sock, os, cipher);
-            startSession();
+            VehicleState owner = startSession(sock);
+            if (owner == null) return;
             synchronized (this) {
+                if (current != sock) return;
                 writer = w;
+                writerOwner = owner;
             }
+            out.log("VS" + lane + " transport ready");
             byte[] sealed = new byte[64 * 1024];
             int have = 0;
             ByteArrayOutputStream plain = new ByteArrayOutputStream();
@@ -185,7 +231,7 @@ final class VsChannel extends Thread {
                 have += n;
                 int used = cipher.open(sealed, have, plain);
                 if (used < 0) {
-                    out.log("VS" + lane + " a frame didn't authenticate: closed");
+                    outcome = "authentication_failed";
                     return;
                 }
                 System.arraycopy(sealed, used, sealed, 0, have - used);
@@ -195,31 +241,40 @@ final class VsChannel extends Thread {
                 while (p.length - at >= HEADER) {
                     int size = be32(p, at);
                     if (size < HEADER || size > MAX_PACKAGE) {
-                        out.log("VS" + lane + " implausible package size " + size + ": closed");
+                        outcome = "invalid_package";
                         return;
                     }
                     if (p.length - at < size) break;
                     int kind = be32(p, at + 4), type = be32(p, at + 16);
                     long token = (long) be32(p, at + 20) << 32 | (be32(p, at + 24) & 0xffffffffL);
                     byte[] body = java.util.Arrays.copyOfRange(p, at + HEADER, at + size);
+                    if (sock != current || !owns(state, owner)) {
+                        outcome = "replaced";
+                        return;
+                    }
                     if (kind == SYNC) w.send(pack(REPLY, 0, token, new byte[0]));
                     String logPrefix = logged++ < MAX_LOGGED ? "VS" + lane + " " + tag(kind) + "/" + tag(type) + " " + body.length + " B" : null;
-                    VehicleState vs = state[0];
-                    if (kind != REPLY && vs != null) deliver(vs.handle(lane, body, logPrefix));
+                    if (kind != REPLY) deliver(owner, owner.handle(lane, body, logPrefix));
                     else if (logPrefix != null) out.log(logPrefix); // replies need no decode just for logging
                     at += size;
                 }
                 plain.reset();
                 plain.write(p, at, p.length - at);
             }
-            out.log("VS" + lane + " connection closed by the phone after " + logged + " message(s)");
+            outcome = "peer_closed";
         } catch (Throwable t) {
-            out.log("VS" + lane + " connection ended: " + t);
+            outcome = t.getClass().getSimpleName();
         } finally {
             synchronized (this) {
-                if (writer != null && writer.sock == sock) writer = null;
+                if (writer != null && writer.sock == sock) {
+                    writer = null;
+                    writerOwner = null;
+                }
+                if (current == sock) current = null;
             }
             close(sock);
+            out.log("VS" + lane + " transport ended reason=" + outcome + " messages=" + logged
+                    + " durationMs=" + (System.nanoTime() - started) / 1000000L);
         }
     }
 

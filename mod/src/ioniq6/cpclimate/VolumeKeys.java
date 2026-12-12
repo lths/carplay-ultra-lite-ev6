@@ -5,10 +5,12 @@ import android.content.Context;
 import android.os.IBinder;
 import android.os.Parcel;
 import android.view.KeyEvent;
+import android.os.SystemClock;
 
 import hmgapi.hook.MethodHook;
 import hmgapi.hook.ModContext;
 
+import java.io.File;
 import java.util.List;
 
 /**
@@ -87,6 +89,7 @@ final class VolumeKeys {
         android.os.HandlerThread thread = new android.os.HandlerThread("cp-climate-volume-keys");
         thread.start();
         later = new android.os.Handler(thread.getLooper());
+        final File lease = new File("/data/data/" + DIPO + "/files", ProjectionFeedback.VOLUME);
         if (txAdjust < 0 || up.length == 0 || down.length == 0) {
             mod.log("VOLKEY left to the car: call " + txAdjust + ", " + up.length + " up and " + down.length + " down key codes");
             return;
@@ -103,15 +106,20 @@ final class VolumeKeys {
                     int direction = has(up, code) ? 1 : has(down, code) ? -1 : 0;
                     boolean muteKey = direction == 0 && has(mute, code);
                     if (direction == 0 && !muteKey) return;
-                    if (!mod.settingBoolean("carplay_volume_slider", false) || !carPlayInFront(context)) return;
+                    if (!mod.enabled() || !mod.settingBoolean("carplay_volume_slider", false)
+                            || !carPlayInFront(context) || !ProjectionFeedback.current(lease, SystemClock.elapsedRealtime())) return;
                     if (muteKey) {
                         // not used up: the car mutes as always; its pop-up goes, and CarPlay hears of it at once
                         if (e.getAction() == KeyEvent.ACTION_UP || e.getAction() == KeyEvent.ACTION_DOWN) {
                             for (long ms : HIDE_AFTER_MS) later.postDelayed(new Runnable() {
                                 @Override
                                 public void run() {
-                                    hidePanel();
-                                    tell(context);
+                                    try {
+                                        if (carPlayInFront(context) && ProjectionFeedback.current(lease, SystemClock.elapsedRealtime())) {
+                                            hidePanel();
+                                            tell(context);
+                                        }
+                                    } catch (RuntimeException unavailable) { /* Stock feedback stays visible. */ }
                                 }
                             }, ms);
                         }

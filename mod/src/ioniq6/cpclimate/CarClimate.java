@@ -7,7 +7,6 @@ import java.io.File;
 
 import java.util.List;
 import java.util.Map;
-import java.util.concurrent.LinkedBlockingQueue;
 
 /**
  * M4: the car's climate on CarPlay, both ways. Once a second (while the phone is on a vehicle
@@ -34,6 +33,7 @@ final class CarClimate extends Thread implements VehicleState.Car {
     /** BCMService listener calls (valid because its fingerprint is checked before registering) */
     static final int BCM_LAST_CALL = 0x37;
     static final int ON_TELE_HEATING = 0x14, ON_DIGITAL_KEY_DATA = 0x25, ON_MODEM_INFO = 0x27;
+    static final int ON_DOORS = CarApi.code(BCM_LISTENER_IFACE, "onDoorAllStateChanged", "(IIIIIIIIII)V");
     /** the rear_defrost setting (CpClimate) */
     static volatile boolean rearDefrost;
 
@@ -73,10 +73,10 @@ final class CarClimate extends Thread implements VehicleState.Car {
     private final Temperatures temps = new Temperatures();
     private int failures;
     private volatile int unit = -1;
-    private final LinkedBlockingQueue<ClimateMap.Command> commands = new LinkedBlockingQueue<ClimateMap.Command>();
+    private final SessionCommandQueue<ClimateMap.Command> commands;
     private final Body body = new Body();
     private final Binder bodyToken = new Binder();
-    private IBinder bcm;
+    private volatile IBinder bcm;
     private boolean bodyTried;
     private volatile int driverSeatState = -1, passengerSeatState = -1, driverSeatOption = -1, passengerSeatOption = -1;
     private volatile long seatReadAt;
@@ -93,6 +93,7 @@ final class CarClimate extends Thread implements VehicleState.Car {
      */
     static final class Body extends Binder {
         volatile int defogger = -1, wheel = -1;
+        volatile int[] doors;
 
         @Override
         protected boolean onTransact(int code, Parcel data, Parcel reply, int flags) {
@@ -113,6 +114,13 @@ final class CarClimate extends Thread implements VehicleState.Car {
                     int d = data.readInt();
                     wheel = w;
                     defogger = d;
+                } else if (code == ON_DOORS) {
+                    doors = null;
+                    if (data.dataAvail() == 10 * 4) {
+                        int[] reading = new int[10];
+                        for (int i = 0; i < reading.length; i++) reading[i] = data.readInt();
+                        doors = reading;
+                    }
                 }
             } catch (Throwable t) {
                 // a call we can't read: answer it all the same
@@ -123,6 +131,11 @@ final class CarClimate extends Thread implements VehicleState.Car {
             }
             return true;
         }
+    }
+
+    int[] doorStates() {
+        IBinder registered = bcm;
+        return registered != null && registered.isBinderAlive() ? body.doors : null;
     }
 
     /** DATCService's temperature callback (synchronous: every call is answered at once) */
@@ -163,6 +176,7 @@ final class CarClimate extends Thread implements VehicleState.Car {
     CarClimate(VehicleState[] state, VsChannel[] lanes, VsChannel.Log out, File dir, android.content.Context context) {
         super("cp-climate-car");
         this.state = state;
+        commands = new SessionCommandQueue<ClimateMap.Command>(state);
         this.lanes = lanes;
         this.out = out;
         this.dir = dir;
@@ -175,9 +189,9 @@ final class CarClimate extends Thread implements VehicleState.Car {
     }
 
     /** Explicit Vehicle-page ventilation controls, using the same documented USM step as the stock climate app. */
-    boolean comfortPressed(String id) {
+    boolean comfortPressed(VehicleState owner, String id) {
         if ("fresh_air".equals(id) || "recirc_air".equals(id)) {
-            commands.add(new ClimateMap.Command(ClimateMap.INTAKE, "recirc_air".equals(id) ? 1 : 0, 0, 0));
+            queue(owner, new ClimateMap.Command(ClimateMap.INTAKE, "recirc_air".equals(id) ? 1 : 0, 0, 0));
             return true;
         }
         boolean driver = id.startsWith("driver_"), passenger = id.startsWith("passenger_");
@@ -191,16 +205,21 @@ final class CarClimate extends Thread implements VehicleState.Car {
             out.log("CAR " + id + " withheld: seat state " + raw + ", option " + option + " (ventilation requires option 6)");
             return true;
         }
-        commands.add(new ClimateMap.Command(ClimateMap.SEAT, driver ? ClimateMap.SET_DRIVER_SEAT : ClimateMap.SET_PASSENGER_SEAT, step, 0));
+        queue(owner, new ClimateMap.Command(ClimateMap.SEAT, driver ? ClimateMap.SET_DRIVER_SEAT : ClimateMap.SET_PASSENGER_SEAT, step, 0));
         return true;
     }
 
-    void wheelHeat(boolean on) {
+    void wheelHeat(VehicleState owner, boolean on) {
         if (txWheel < 0 || (body.wheel != 0 && body.wheel != 1)) {
             out.log("CAR wheel heat withheld: method or live state unavailable");
             return;
         }
-        commands.add(new ClimateMap.Command(ClimateMap.WHEEL, on ? 1 : 0, 0, 0));
+        queue(owner, new ClimateMap.Command(ClimateMap.WHEEL, on ? 1 : 0, 0, 0));
+    }
+
+    private void queue(VehicleState owner, ClimateMap.Command command) {
+        if (!commands.offer(owner, java.util.Collections.singletonList(command)))
+            out.log("CAR command withheld: session ended or queue full");
     }
 
     Map<String, Object> comfortValues() {
@@ -221,15 +240,15 @@ final class CarClimate extends Thread implements VehicleState.Car {
     }
 
     @Override
-    public void phoneWrote(Map<Long, Object> written, Map<Long, Object> now) {
+    public void phoneWrote(VehicleState owner, Map<Long, Object> written, Map<Long, Object> now) {
         List<ClimateMap.Command> list = ClimateMap.commands(written, now, unit);
         if (!rearDefrost) {
             for (java.util.Iterator<ClimateMap.Command> i = list.iterator(); i.hasNext(); )
                 if (i.next().kind == ClimateMap.REAR) i.remove();
         }
         CarAudio audio = CarAudio.instance;
-        if (audio != null) audio.phoneWrote(written);
-        commands.addAll(list);
+        if (audio != null) audio.phoneWrote(owner, written);
+        if (!list.isEmpty() && !commands.offer(owner, list)) out.log("CAR climate write withheld: session ended or queue full");
     }
 
     /** sends the queued commands, one at a time */
@@ -238,16 +257,20 @@ final class CarClimate extends Thread implements VehicleState.Car {
             @Override
             public void run() {
                 while (true) {
-                    ClimateMap.Command c;
+                    SessionCommandQueue.Batch<ClimateMap.Command> batch;
                     try {
-                        c = commands.take();
+                        batch = commands.take();
                     } catch (InterruptedException e) {
                         return;
                     }
-                    try {
-                        if (send(c)) out.log("CAR sent " + c);
-                    } catch (Throwable t) {
-                        out.log("CAR " + c + " failed: " + t);
+                    if (!batch.fresh()) continue;
+                    for (ClimateMap.Command c : batch.commands) {
+                        if (!VsChannel.owns(state, batch.owner)) break;
+                        try {
+                            if (send(c, batch.owner)) out.log("CAR sent " + c);
+                        } catch (Throwable t) {
+                            out.log("CAR " + c + " failed: " + t);
+                        }
                     }
                 }
             }
@@ -257,10 +280,11 @@ final class CarClimate extends Thread implements VehicleState.Car {
     }
 
     /** sends a command; false if nothing needed sending */
-    boolean send(ClimateMap.Command c) throws Exception {
+    boolean send(ClimateMap.Command c, VehicleState owner) throws Exception {
+        if (!VsChannel.owns(state, owner)) return false;
         if (c.kind == ClimateMap.INTAKE) {
             if (!climateFlagsOk) throw new IllegalStateException("intake flags not verified");
-            if (c.a == 1) return send(new ClimateMap.Command(ClimateMap.VR, F_INTAKE, 1, 0));
+            if (c.a == 1) return send(new ClimateMap.Command(ClimateMap.VR, F_INTAKE, 1, 0), owner);
             int current = IntakeLearning.read();
             if (current == 2) return false;
             if (current != 1) throw new IllegalStateException("fresh-air control needs live intake feedback");
@@ -270,10 +294,12 @@ final class CarClimate extends Thread implements VehicleState.Car {
                 throw new IllegalStateException("fresh-air command not learned from Kia's screen yet");
             }
             out.log("CAR fresh-air replay " + profile.command);
-            boolean sent = send(profile.command);
+            boolean sent = send(profile.command, owner);
+            if (!sent) return false;
             int consecutive = 0;
             for (int n = 0; sent && n < 16; n++) {
                 Thread.sleep(250);
+                if (!VsChannel.owns(state, owner)) return true;
                 consecutive = IntakeLearning.read() == 2 ? consecutive + 1 : 0;
                 if (consecutive == 2) { out.log("CAR fresh-air feedback confirmed"); return true; }
             }
@@ -283,8 +309,8 @@ final class CarClimate extends Thread implements VehicleState.Car {
             out.log("CAR fresh-air profile invalidated: requested result was not confirmed");
             return sent;
         }
-        if (c.kind == ClimateMap.REAR) return pressRear(c.a);
-        if (c.kind == ClimateMap.WHEEL) return pressWheel(c.a);
+        if (c.kind == ClimateMap.REAR) return pressRear(c.a, owner);
+        if (c.kind == ClimateMap.WHEEL) return pressWheel(c.a, owner);
         if (c.kind == ClimateMap.SEAT && (!seatFeedbackFresh()
                 || !ClimateMap.seatStateKnown(c.a == ClimateMap.SET_DRIVER_SEAT ? driverSeatState : passengerSeatState)))
             throw new IllegalStateException("seat command withheld until live body-controller feedback is known");
@@ -310,6 +336,7 @@ final class CarClimate extends Thread implements VehicleState.Car {
                 data.writeInt(c.b);
                 if (c.kind == ClimateMap.VR) data.writeInt(c.c);
             }
+            if (!VsChannel.owns(state, owner)) return false;
             if (!b.transact(code, data, reply, 0)) throw new IllegalStateException("vehicle service rejected transaction " + code);
             reply.readException();
         } finally {
@@ -320,16 +347,31 @@ final class CarClimate extends Thread implements VehicleState.Car {
     }
 
     private long lastIntakeNotice;
+    File popupFeedback;
+
+    private void publishPopupFeedback(VehicleState owner, boolean ready) {
+        if (popupFeedback == null) return;
+        synchronized (state) {
+            if (!VsChannel.owns(state, owner)) return;
+            try {
+                if (ready) ProjectionFeedback.publish(popupFeedback, android.os.SystemClock.elapsedRealtime());
+                else popupFeedback.delete();
+            } catch (java.io.IOException unavailable) {
+                popupFeedback.delete(); // The optional filter must fall back to the stock notification.
+            }
+        }
+    }
+
     void announce(String label, String description) {
         long now = android.os.SystemClock.elapsedRealtime();
         if (!VehicleEvents.enabled || now - lastIntakeNotice < 30000 && lastIntakeNotice != 0) return;
         lastIntakeNotice = now;
         VehicleState.post(label, description, "fan", 0);
-        VehicleState vs = state[0];
-        if (vs != null) lanes[1].deliver(vs.posted());
+        VehicleState vs = VsChannel.current(state);
+        if (vs != null) lanes[1].deliver(vs, vs.posted());
     }
 
-    boolean pressWheel(int on) throws Exception {
+    boolean pressWheel(int on, VehicleState owner) throws Exception {
         if (txWheel < 0 || (on != 0 && on != 1)) throw new IllegalStateException("wheel heat unavailable");
         IBinder vr = service(VR_SERVICE);
         if (vr == null) throw new IllegalStateException("no " + VR_SERVICE);
@@ -337,6 +379,7 @@ final class CarClimate extends Thread implements VehicleState.Car {
         try {
             data.writeInterfaceToken(VR_IFACE);
             data.writeInt(on);
+            if (!VsChannel.owns(state, owner)) return false;
             if (!vr.transact(txWheel, data, reply, 0)) throw new IllegalStateException("wheel transaction rejected");
             reply.readException();
             return true;
@@ -348,7 +391,7 @@ final class CarClimate extends Thread implements VehicleState.Car {
      * C_RrDefoggerCmdAVN, 1 on and 0 off (what the stock voice handler sends; tested 2026-11-08: 0 turned it off in
      * 90 ms). Not a toggle, so it is safe to send whatever the car's state; READY only.
      */
-    boolean pressRear(int want) throws Exception {
+    boolean pressRear(int want, VehicleState owner) throws Exception {
         if (txRear < 0) throw new IllegalStateException("this firmware has no set_RrDefogger_Cmd_AVN(int)");
         IBinder vr = service(VR_SERVICE);
         if (vr == null) throw new IllegalStateException("no " + VR_SERVICE);
@@ -356,7 +399,8 @@ final class CarClimate extends Thread implements VehicleState.Car {
         try {
             data.writeInterfaceToken(VR_IFACE);
             data.writeInt(want == 1 ? 1 : 0);
-            vr.transact(txRear, data, reply, 0);
+            if (!VsChannel.owns(state, owner)) return false;
+            if (!vr.transact(txRear, data, reply, 0)) throw new IllegalStateException("rear defogger transaction rejected");
             reply.readException();
         } finally {
             data.recycle();
@@ -365,7 +409,7 @@ final class CarClimate extends Thread implements VehicleState.Car {
         return true;
     }
 
-    /** Registers only the previously verified BCM listener, for rear-defrost and wheel feedback. */
+    /** Registers only the previously verified BCM listener, for rear-defrost, wheel and door feedback. */
     void watchBody() {
         if (bodyTried) return;
         bodyTried = true;
@@ -381,7 +425,7 @@ final class CarClimate extends Thread implements VehicleState.Car {
             data.writeInterfaceToken(BCM_IFACE);
             data.writeStrongBinder(body);
             data.writeStrongBinder(bodyToken);
-            b.transact(txRegisterBcm, data, reply, 0);
+            if (!b.transact(txRegisterBcm, data, reply, 0)) throw new IllegalStateException("BCM rejected listener");
             reply.readException();
             bcm = b;
             out.log("CAR body listener registered, rear defroster " + body.defogger);
@@ -402,7 +446,7 @@ final class CarClimate extends Thread implements VehicleState.Car {
         while (true) {
             try {
                 Thread.sleep(PERIOD_MS);
-                VehicleState vs = state[0];
+                VehicleState vs = VsChannel.current(state);
                 if (vs == null || !(lanes[0].isOpen() || lanes[1].isOpen())) continue;
                 ClimateMap.Reading r = read();
                 if (r == null) continue;
@@ -412,7 +456,9 @@ final class CarClimate extends Thread implements VehicleState.Car {
                     out.log("CAR " + describe(r));
                     last = seen;
                 }
-                lanes[1].deliver(vs.fromCar(values));
+                boolean delivered = lanes[1].deliver(vs, vs.fromCar(values));
+                publishPopupFeedback(vs, delivered && r.on == 1 && values.containsKey(VehicleState.DRIVER_TARGET)
+                        && vs.follows(VehicleState.DRIVER_TARGET));
                 failures = 0;
             } catch (Throwable t) {
                 datc = null;
@@ -478,7 +524,7 @@ final class CarClimate extends Thread implements VehicleState.Car {
         String feedback = "BCM " + bd + "/" + bp + ", USM " + ud + "/" + up + ", options " + driverSeatOption + "/" + passengerSeatOption
                 + ", wheel " + body.wheel;
         if (!feedback.equals(lastSeatFeedback)) { out.log("CAR seat feedback " + feedback); lastSeatFeedback = feedback; }
-        if (rearDefrost || txWheel >= 0) {
+        if (rearDefrost || txWheel >= 0 || ON_DOORS >= IBinder.FIRST_CALL_TRANSACTION) {
             watchBody();
             r.wheel = body.wheel;
             if (rearDefrost) r.rearDefog = body.defogger;
@@ -568,7 +614,7 @@ final class CarClimate extends Thread implements VehicleState.Car {
     }
 
     static IBinder service(String name) throws Exception {
-        return (IBinder) Class.forName("android.os.ServiceManager").getMethod("getService", String.class).invoke(null, name);
+        return OemBinder.service(name);
     }
 
     static String describe(ClimateMap.Reading r) {

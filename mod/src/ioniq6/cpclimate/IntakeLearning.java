@@ -28,8 +28,7 @@ final class IntakeLearning {
         } catch (Throwable unavailable) { return false; }
     }
     static String product() {
-        try { return (String) Class.forName("android.os.SystemProperties").getMethod("get", String.class).invoke(null, "ro.build.product"); }
-        catch (Throwable missing) { return ""; }
+        return CarApi.product();
     }
     static int frontSelector() {
         Integer found = null;

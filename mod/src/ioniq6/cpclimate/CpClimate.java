@@ -29,11 +29,11 @@ import java.util.Set;
  * Based on LIVI by Lasse Heitgres (https://github.com/f-io/LIVI).
  */
 public final class CpClimate extends ModEntry {
-    static final String DIPO = "com.daudio.app.dipo";
+    static final String DIPO = Conditioning.DIPO_PROCESS;
     /** left in DiPO's files folder at each CarPlay session when adb_keepalive is on; svc/helper.sh acts on it */
     static final String ADB_REQUEST = "cpc-adb-req";
     /** shown on the Vehicle page; keep in step with mod.json */
-    static final String VERSION = "1.3.3-ev6.8";
+    static final String VERSION = "1.3.3-ev6.15";
     static final String GUARD_FILE = "cp-climate-guard";
     static final int GUARD_STARTS = 2;
     static final long GUARD_MS = 10 * 60 * 1000L;
@@ -48,8 +48,8 @@ public final class CpClimate extends ModEntry {
     static File guard;
     static final Set<String> copied = new HashSet<String>();
     static boolean busy;
-    static final java.util.concurrent.atomic.AtomicInteger videoLines = new java.util.concurrent.atomic.AtomicInteger();
     static CarPlayMedia media;
+    private final SharedTheme sharedTheme = new SharedTheme();
 
 
     /**
@@ -59,14 +59,22 @@ public final class CpClimate extends ModEntry {
      */
     @Override
     public void zygoteInit(ModContext m) {
+        sharedTheme.apply(m, m.enabled());
         IntakeLearning.zygote(m);
         if (m.settingBoolean("carplay_volume_slider", false)) VolumeKeys.zygote(m);
+    }
+
+    @Override
+    public void onEnabled(ModContext m, boolean enabled) {
+        sharedTheme.apply(m, enabled);
     }
 
     @Override
     public void appLoaded(ModContext m, LoadedApp app) {
         IntakeLearning.appLoaded(m, app);
         StockTrace.install(m, app);
+        ClimatePopup.install(m, app);
+        CarPlayCallPopup.install(m, app);
         if (!DIPO.equals(app.packageName)) return;
         mod = m;
         final android.content.Context context = app.context;
@@ -83,6 +91,11 @@ public final class CpClimate extends ModEntry {
         });
         File dir = app.context != null ? app.context.getFilesDir() : new File("/data/data/" + DIPO + "/files");
         final File filesDir = dir;
+        new File(dir, ProjectionFeedback.VOLUME).delete();
+        final File climateFeedback = new File(dir, ProjectionFeedback.CLIMATE);
+        climateFeedback.delete();
+        final java.util.concurrent.atomic.AtomicReference<Object> projection = new java.util.concurrent.atomic.AtomicReference<Object>();
+        final VsChannel[] lanes = new VsChannel[2];
         guard = new File(dir, GUARD_FILE);
         List<Long> starts = recentStarts();
         if (starts.size() >= GUARD_STARTS) {
@@ -91,10 +104,10 @@ public final class CpClimate extends ModEntry {
         } else {
             starts.add(System.currentTimeMillis());
             save(starts);
-            // Preserve the existing theme profile and EV6-tested command paths.
-            boolean ultra = m.settingBoolean("carplay_ultra", true);
+            boolean ultra = m.settingBoolean("carplay_ultra", true)
+                    && (!m.settingBoolean("shared_carplay_theme", false) || sharedTheme.registered());
             writeSize(dir, "100");
-            writeDock(dir, "1");                                  // the bottom dock with the climate bar
+            writeDock(dir, "side".equals(m.settingString("dock_position", "bottom")) ? "2" : "1");
             writeVersion(dir, "950");                             // receiver version 950.7.1 in /info
             writeFlag(dir, "cpc-extras", true, "LIVI display extras");
             writeCluster(dir, "full");                            // the instrument panel with its plugin (climate overlay)
@@ -128,11 +141,11 @@ public final class CpClimate extends ModEntry {
                 }
             }, log);
             VehicleState.mediaControls = media;
+            if (context != null && DIPO.equals(app.processName)) DashboardMediaLink.start(context, media);
             ChargingReader.configuredPowerUnit = m.settingString("charging_power_unit", "unverified");
             ChargingReader.configuredTimeUnit = m.settingString("charging_time_unit", "unverified");
             VehicleEvents.enabled = m.settingBoolean("vehicle_notifications", true);
             VehicleState[] state = new VehicleState[1];
-            VsChannel[] lanes = new VsChannel[2];
             for (int lane = 0; lane < 2; lane++) lanes[lane] = new VsChannel(lane, dir, log, state, lanes);
             // the car's page in CarPlay's Vehicle app (CarVehicle): set before the first session describes the car
             if (m.settingBoolean("vehicle_page", true)) {
@@ -140,7 +153,8 @@ public final class CpClimate extends ModEntry {
                 VehiclePage.tiles = "off";
                 CarVehicle.driveLog = m.settingBoolean("drive_log", false);
                 try {
-                    CarVehicle vehicle = new CarVehicle(app.context, dir, state, lanes, log, VERSION, video);
+                    CarVehicle vehicle = new CarVehicle(app.context, dir, state, lanes, log, VERSION, video,
+                            m.settingBoolean(Conditioning.SETTING, false), m.settingBoolean("rear_seat_heat", false));
                     VehicleState.page = vehicle.page;
                     vehicle.start();
                 } catch (Throwable t) {
@@ -156,10 +170,11 @@ public final class CpClimate extends ModEntry {
             // M4: the car's climate on CarPlay both ways (CarClimate reads it and sends the phone's changes)
             CarClimate.rearDefrost = m.settingBoolean("rear_defrost", true);
             CarClimate car = new CarClimate(state, lanes, log, dir, app.context);
+            if (m.settingBoolean("carplay_no_climate_popup", false)) car.popupFeedback = climateFeedback;
             VsChannel.car = car;
             car.start();
             if (m.settingBoolean("volume_link", true)) {
-                CarAudio audio = new CarAudio(state, lanes, log);
+                CarAudio audio = new CarAudio(state, lanes, log, dir);
                 CarAudio.instance = audio;
                 audio.listen(app.context);
                 audio.start();
@@ -196,11 +211,21 @@ public final class CpClimate extends ModEntry {
         m.hook(app.classLoader, "dipo.carplay.session_started", new MethodHook() {
             @Override
             protected void afterHookedMethod(Param p) {
+                Object previous = projection.getAndSet(p.thisObject);
+                if (previous != null && previous != p.thisObject) {
+                    if (lanes[0] != null) lanes[0].endSession();
+                    climateFeedback.delete();
+                    if (CarAudio.instance != null) CarAudio.instance.projectionEnded();
+                    video.session(false);
+                }
                 IapBridge.carPlay = p.thisObject;
                 video.session(true);
+                m.log("VIDEO CarPlay connected session=" + video.sessionId() + " startedAtMs=" + android.os.SystemClock.elapsedRealtime());
                 if (ParkedVideo.instance != null) ParkedVideo.instance.session = true;
                 if (VideoUi.enabled) VideoUi.install(p.thisObject, p.thisObject.getClass().getClassLoader());
-                if (media != null) media.started(p.thisObject);
+                m.log("MEDIA startup " + video.describe());
+                if (media != null) media.started(p.thisObject, m.settingBoolean("carplay_home_on_connect", true)
+                        ? video::carPlayVisible : null);
                 copyLater(COPY_DELAY_MS, false);
                 // test aid (setting adb_keepalive): CarPlay connecting takes the USB port from adb; the root
                 // service (svc/helper.sh) switches it back a few seconds after this request
@@ -215,8 +240,14 @@ public final class CpClimate extends ModEntry {
         m.hook(app.classLoader, "dipo.carplay.session_finalized", new MethodHook() {
             @Override
             protected void afterHookedMethod(Param p) {
+                if (!projection.compareAndSet(p.thisObject, null)) return;
                 if (media != null) media.ended(p.thisObject);
+                long ended = video.sessionId();
                 video.session(false);
+                if (lanes[0] != null) lanes[0].endSession();
+                climateFeedback.delete();
+                if (CarAudio.instance != null) CarAudio.instance.projectionEnded();
+                m.log("VIDEO CarPlay disconnected session=" + ended + " endedAtMs=" + android.os.SystemClock.elapsedRealtime());
                 if (ParkedVideo.instance != null) ParkedVideo.instance.session = false;
                 VideoMessages.stopEngine("CarPlay session ended");
                 clearVideoParameters(filesDir);
@@ -231,7 +262,7 @@ public final class CpClimate extends ModEntry {
                     @Override
                     protected void beforeHookedMethod(Param p) {
                         try {
-                            if (videoLines.getAndIncrement() < 160)
+                            if (video.allowDiagnostic())
                                 mod.log("VIDEO " + point + " " + java.util.Arrays.toString(p.args) + " " + video.describe());
                         } catch (Throwable ignored) { /* Logging must never interrupt the stock decoder. */ }
                     }

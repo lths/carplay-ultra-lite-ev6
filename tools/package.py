@@ -31,6 +31,7 @@ def main():
     parser.add_argument("--d8-jar", type=Path, required=True)
     parser.add_argument("--sdk", type=Path, required=True)
     parser.add_argument("--android-jar", type=Path, required=True)
+    parser.add_argument("--android-build-tools", type=Path, help="Android SDK Build Tools 34.0.0 directory (required for mod)")
     parser.add_argument("--key", type=Path, default=Path.home() / ".config/carplay-ultra-lite-ev6/author.key")
     args = parser.parse_args()
     args.sdk = args.sdk.resolve()
@@ -45,15 +46,20 @@ def main():
     template = ROOT / ("check/mod" if args.kind == "check" else "mod")
     metadata = json.loads((template / "mod.json").read_text())
     if args.kind == "mod":
+        if args.android_build_tools is None or not all(
+                (args.android_build_tools / name).is_file() for name in ("aapt2", "apksigner", "zipalign")):
+            parser.error("mod packaging needs --android-build-tools pointing to Android SDK Build Tools 34.0.0")
+        args.android_build_tools = args.android_build_tools.resolve()
         version = re.search(r'\bVERSION\s*=\s*"([^"]+)"', (src / "CpClimate.java").read_text())
         if version is None or version.group(1) != metadata["version"]:
             raise ValueError("manifest and CpClimate versions differ; refusing to overwrite another release")
+        args.version = metadata["version"]
     output = ROOT / "out" / args.kind
     output.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix="ev6-package-") as temporary:
         work = Path(temporary)
         package = work / "package"
-        shutil.copytree(template, package, ignore=shutil.ignore_patterns("src", ".DS_Store"))
+        shutil.copytree(template, package, ignore=shutil.ignore_patterns("src", "service", "app", ".DS_Store"))
         shutil.copy2(ROOT / "LICENSE", package / "LICENSE")
         classes = work / "classes"
         classes.mkdir()
@@ -67,14 +73,26 @@ def main():
             dependencies = [library / "hmgapi-runtime.jar", library / "hmgapi-runtime-stubs.jar"]
             cp = os.pathsep.join(str(p) for p in [args.android_jar.resolve(), *dependencies])
             compile_args += ["-cp", cp]
-            for dep in dependencies:
-                dex_args += ["--classpath", dep]
             sources = sorted(src.glob("*.java"))
             jar = package / "hooks.jar"
         run(*compile_args, *sources)
         if args.kind == "mod":
+            from build_dashboard import build_dashboard
             from build_video import build
             build(classes, jar, args.android_jar.resolve(), args.sdk)
+            build_dashboard(args, work, package, dex_args)
+            service_classes = work / "conditioning-classes"
+            service_classes.mkdir()
+            client = args.sdk / "lib/hmgapi-client.jar"
+            run("javac", "--release", "8", "-Xlint:-options", "-cp", os.pathsep.join(map(str, (args.android_jar.resolve(), client))),
+                "-d", service_classes, src / "Conditioning.java", src / "ProcessIdentity.java",
+                ROOT / "mod/service/ioniq6/cpclimate/ConditioningService.java")
+            service_jar = package / "conditioning.jar"
+            run(*dex_args, "--output", service_jar, client, *sorted(service_classes.rglob("*.class")))
+            with zipfile.ZipFile(service_jar) as dex:
+                if dex.namelist() != ["classes.dex"] or not dex.read("classes.dex").startswith(b"dex\n035\0"):
+                    raise SystemExit("expected one Android 4.4 compatible conditioning DEX")
+            shutil.copy2(args.sdk / "LICENSE", package / "HMG-API-LICENSE")
             shutil.copytree(ROOT / "video/licenses", package / "video-licenses")
         else:
             run(*dex_args, "--output", jar, *sorted(classes.rglob("*.class")))
@@ -108,7 +126,7 @@ def main():
             (export / "README.txt").write_text("Keep this folder at the USB stick root for the mod's diagnostic exports.\n")
         if args.kind == "mod":
             shutil.copy2(ROOT / "docs/INSTALL-EV6.md", usb / "README.md")
-            for document_name in ("EV6-CONTROLS-CHECKLIST.md", "HMG-RC7-UPGRADE.md"):
+            for document_name in ("EV6-CONTROLS-CHECKLIST.md", "HMG-UPGRADE.md"):
                 shutil.copy2(ROOT / "docs" / document_name, usb / document_name)
         usb_zip = output / (name + "-usb.zip")
         archive(usb, usb_zip)

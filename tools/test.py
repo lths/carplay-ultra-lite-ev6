@@ -38,16 +38,20 @@ def main():
         run("Native hooks", [native])
         classes = work / "classes"
         classes.mkdir()
-        names = ["Bplist", "ChaChaPoly", "ClimateMap", "Opack", "OpackCodec", "OpackSummary", "VehiclePage", "VehicleDescription", "VehicleState", "VsChannel", "VsData", "CarApi", "CarPlayMedia", "VideoContext", "ParkedState", "VideoStreamSink", "ChargingData", "VehicleEvents", "FreshAirProfile", "IntakeProtocol", "IntakeTrainer"]
+        names = ["Bplist", "ChaChaPoly", "ClimateMap", "Opack", "OpackCodec", "OpackSummary", "VehiclePage", "VehicleReading", "VehicleDescription", "VehicleState", "VsChannel", "VsData", "CarApi", "CarPlayMedia", "DashboardMediaProtocol", "Conditioning", "ProcessIdentity", "VideoContext", "ParkedState", "VideoStreamSink", "ChargingData", "VehicleEvents", "FreshAirProfile", "IntakeProtocol", "IntakeTrainer", "SessionCommandQueue", "ProjectionFeedback"]
+        names.append("CallPopupPolicy")
         sources = [SRC / (name + ".java") for name in names]
-        tests = ["ClimateMapTest", "SessionPairTest", "CompatibilityTest", "CarPlayMediaTest", "DiagnosticsTest", "VideoContextTest", "VsChannelTest", "ForkImprovementsTest", "ParkedStateTest", "VideoStreamSinkTest", "EnergyAndIntakeTest", "IntakeLearningTest"]
+        tests = ["ClimateMapTest", "SessionPairTest", "CompatibilityTest", "CarPlayMediaTest", "ConditioningTest", "DiagnosticsTest", "VideoContextTest", "VsChannelTest", "ForkImprovementsTest", "ParkedStateTest", "VideoStreamSinkTest", "EnergyAndIntakeTest", "IntakeLearningTest"]
+        tests.append("CallPopupPolicyTest")
         sources += [ROOT / "tests" / (name + ".java") for name in tests]
         sources += [ROOT / "check/src/ioniq6/cpclimate/check/Main.java", ROOT / "tests/CheckReportTest.java"]
         run("Compile host Java and checker", ["javac", "--release", "8", "-d", classes, *sources])
         run("Climate map", ["java", "-cp", classes, "ioniq6.cpclimate.ClimateMapTest"])
         run("Charging, real events and learned fresh-air profiles", ["java", "-cp", classes, "ioniq6.cpclimate.EnergyAndIntakeTest", work])
+        run("Guarded HMG-API conditioning", ["java", "-cp", classes, "ioniq6.cpclimate.ConditioningTest"])
         run("Stock intake handoff and cross-client learning", ["java", "-cp", classes, "ioniq6.cpclimate.IntakeLearningTest", work])
-        run("Passive connection and manual media controls", ["java", "-cp", classes, "ioniq6.cpclimate.CarPlayMediaTest"])
+        run("CarPlay startup Home and manual media controls", ["java", "-cp", classes, "ioniq6.cpclimate.CarPlayMediaTest"])
+        run("CarPlay call screen ownership and Bluetooth fallback", ["java", "-cp", classes, "ioniq6.cpclimate.CallPopupPolicyTest"])
         run("OPACK diagnostics and route privacy", ["java", "-cp", classes, "ioniq6.cpclimate.DiagnosticsTest"])
         run("Video event context", ["java", "-cp", classes, "ioniq6.cpclimate.VideoContextTest"])
         run("Front comfort and full description", ["java", "-cp", classes, "ioniq6.cpclimate.ForkImprovementsTest"])
@@ -83,9 +87,10 @@ def main():
             full = work / "full"
             full.mkdir()
             sdk = args.sdk.resolve() / "lib"
-            cp = os.pathsep.join(str(p.resolve()) for p in (args.android_jar, sdk / "hmgapi-runtime.jar", sdk / "hmgapi-runtime-stubs.jar"))
+            cp = os.pathsep.join(str(p.resolve()) for p in (args.android_jar, sdk / "hmgapi-runtime.jar", sdk / "hmgapi-runtime-stubs.jar", sdk / "hmgapi-client.jar"))
             extra = [ROOT / "tests/VehiclePageTest.java", ROOT / "tests/AudioNoticeTest.java", ROOT / "tests/VideoMessagesTest.java", ROOT / "tests/ChargingReaderTest.java", ROOT / "tools/MkVspi.java"]
-            run("Compile all mod sources", ["javac", "--release", "8", "-cp", cp, "-d", full, *SRC.glob("*.java"), *extra])
+            service = ROOT / "mod/service/ioniq6/cpclimate/ConditioningService.java"
+            run("Compile all mod sources", ["javac", "--release", "8", "-cp", cp, "-d", full, *SRC.glob("*.java"), service, *extra])
             runtime = str(full) + os.pathsep + cp
             run("Vehicle page", ["java", "-cp", runtime, "ioniq6.cpclimate.VehiclePageTest"])
             run("Audio and notices", ["java", "-cp", runtime, "ioniq6.cpclimate.AudioNoticeTest"])

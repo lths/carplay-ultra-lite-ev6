@@ -6,7 +6,51 @@
    "type": "toggle",
    "default": true,
    "title": "CarPlay Ultra",
-   "description": "The CarPlay theme (Aston Martin DBX look), its wallpapers and Themes page, and a climate panel per seat. Needs the E-GMP CarPlay EV Routing mod with its CarPlay theme on, and after turning it on: forget the car on the iPhone (Settings > General > CarPlay) and pair again. Off: CarPlay climate only, in the classic CarPlay layout; then also turn the EV Routing mod's CarPlay theme off, or CarPlay can stay black. Restart the head unit afterwards.",
+   "description": "Enables the themed layout and climate panels. Use the theme setting in the legacy routing package, or opt into the shared theme below after migrating to current Wireless and EV Routing. For classic CarPlay, turn off CarPlay Ultra and any legacy routing theme together. Restart and re-pair after changes.",
+   "apply": "restart"
+  },
+  {
+   "key": "dock_position",
+   "type": "choice",
+   "default": "bottom",
+   "title": "CarPlay dock position",
+   "description": "The bottom dock includes the climate bar. The side dock uses the edge of the screen without the climate bar. Restart and reconnect after changing.",
+   "options": [
+    {"value": "bottom", "title": "Bottom with climate bar"},
+    {"value": "side", "title": "Side"}
+   ],
+   "apply": "restart"
+  },
+  {
+   "key": "carplay_home_on_connect",
+   "type": "toggle",
+   "default": true,
+   "title": "Open the CarPlay app grid at startup (experimental)",
+   "description": "When CarPlay first opens after connecting, sends one Home press if the receiver provides that control. Turn off to keep the iPhone's restored view. Restart after changing.",
+   "apply": "restart"
+  },
+  {
+   "key": "carplay_keep_call_screen",
+   "type": "toggle",
+   "default": true,
+   "title": "Keep incoming calls on the CarPlay screen",
+   "description": "Hides Kia's duplicate incoming-call screen when CarPlay confirms the call from the same iPhone. If CarPlay does not take the call, Kia's call screen opens. Restart after changing.",
+   "apply": "restart"
+  },
+  {
+   "key": "carplay_no_climate_popup",
+   "type": "toggle",
+   "default": false,
+   "title": "Hide duplicate Kia climate pop-ups in CarPlay (experimental)",
+   "description": "Hides the matching temperature and fan pop-ups while CarPlay is the foreground app and its climate panel has fresh feedback. Needs an EV6 check. Restart after changing.",
+   "apply": "restart"
+  },
+  {
+   "key": "shared_carplay_theme",
+   "type": "toggle",
+   "default": false,
+   "title": "Use Wireless shared CarPlay theme",
+   "description": "For Wireless 2.2.0 with Shared CarPlay identity enabled and EV Routing 0.5.2. Remove the legacy theme-enabled routing package before switching. Restart and forget/re-pair CarPlay to test the new theme registration.",
    "apply": "restart"
   },
   {
@@ -15,6 +59,14 @@
    "default": true,
    "title": "Seat ventilation in the Climate app",
    "description": "Adds ventilation to the existing front seat heating/cooling controls. The four displayed cooling steps map to the EV6's three physical levels. Commands require fresh seat feedback and option 6. Restart and reconnect afterwards.",
+   "apply": "restart"
+  },
+  {
+   "key": "rear_seat_heat",
+   "type": "toggle",
+   "default": false,
+   "title": "Rear seat heat in Vehicle (experimental)",
+   "description": "Adds low, high and off for each equipped rear seat in Vehicle > Comfort. Commands require the two-step heater option and valid live seat feedback. Restart and reconnect after changing.",
    "apply": "restart"
   },
   {
@@ -54,7 +106,15 @@
    "type": "toggle",
    "default": true,
    "title": "The car's page in CarPlay's Vehicle app",
-   "description": "CarPlay's Vehicle app shows the car's battery level, range and odometer, optional Light Vibes and Launchpad controls, and shortcuts for Kia screens and HMG-API. Off: remove these custom rows from the next connection's vehicle description. Restart and reconnect afterwards.",
+   "description": "CarPlay's Vehicle app shows the car's battery level, range and odometer, charging and conditioning information, optional Light Vibes controls, and shortcuts to Kia screens and HMG-API. Restart and reconnect afterwards.",
+   "apply": "restart"
+  },
+  {
+   "key": "hmg_conditioning",
+   "type": "toggle",
+   "default": false,
+   "title": "Battery conditioning through HMG-API",
+   "description": "Uses HMG-API's guarded manual start and stop, with status in Vehicle > Charging. Intended for HMG-API 1.1.0. Leave off to use the Precondition app for the CarPlay switch. Finish any active Precondition app request before switching. Restart afterwards.",
    "apply": "restart"
   },
   {

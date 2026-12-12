@@ -1,0 +1,16 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="ioniq6.cpclimate.dashboard">
+    <application android:label="EV6 Dashboard" android:icon="@drawable/dashboard_icon"
+                 android:theme="@android:style/Theme.DeviceDefault.NoActionBar" android:allowBackup="false">
+        <activity android:name="ioniq6.cpclimate.DashboardActivity" android:exported="true"
+                  android:launchMode="singleTop" android:screenOrientation="landscape">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+        <receiver android:name="ioniq6.cpclimate.DashboardWidget" android:exported="false">
+            <intent-filter><action android:name="android.appwidget.action.APPWIDGET_UPDATE" /></intent-filter>
+            <meta-data android:name="android.appwidget.provider" android:resource="@xml/dashboard_widget" />
+        </receiver>
+    </application>
+</manifest>

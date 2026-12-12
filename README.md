@@ -1,7 +1,7 @@
 # CarPlay Ultra-Lite for EV6
 
 Development port for a **2024 Kia EV6, Gen5W USA firmware 260507**. Current test version:
-**1.3.3-ev6.8**. Based on [SafariForest's CarPlay Ultra-Lite 1.3.3](https://github.com/SafariForest/carplay-ultra-lite-gen5w/releases/tag/v1.3.3-test).
+**1.3.3-ev6.15**. Based on [SafariForest's CarPlay Ultra-Lite 1.3.3](https://github.com/SafariForest/carplay-ultra-lite-gen5w/releases/tag/v1.3.3-test).
 Requires working wireless CarPlay, **HMG-API 1.1.0-rc.1 or later**, and the existing theme-enabled routing dependency.
 The owner uses iOS 27.2 and confirms **ventilation, wheel heat, range, odometer and battery percentage work**
 on ev6.2. The November 17 control trace also confirms passenger seat-heat OFF, wheel on/off, and low ventilation
@@ -10,6 +10,65 @@ see the [diagnostic finding and USB installation path](docs/PRECONDITIONING-DIAG
 
 This independently hosted repository retains upstream history and an `upstream` remote.
 [UPSTREAM.md](UPSTREAM.md) preserves the original documentation.
+
+## Changes in ev6.15
+
+- **Keep incoming calls on the CarPlay screen** waits up to 450 ms before opening Kia's automatic call screen
+  when the same iPhone is already projected. It keeps CarPlay on screen when CarPlay reports the call and
+  Bluetooth call audio is inactive. The normal Kia screen opens if ownership is unconfirmed. Enabled by default
+  on the verified EV6 Bluetooth app, with a restart setting to turn it off. Incoming calls need an on-car test.
+
+## Changes in ev6.14
+
+- **CarPlay → Vehicle → Head unit → EV6 Dashboard** opens the dashboard directly. The button looks up
+  the installed dashboard when tapped, so it works even if Kia's menu has no room for a new tile.
+
+## Changes in ev6.13
+
+- **EV6 Dashboard → Now Playing** has Previous, Play, Pause and Next buttons. They send the same
+  named DiPO media commands used by CarPlay's own controls. The buttons follow the active
+  connection, and queued taps expire when the phone disconnects.
+
+## Changes in ev6.12
+
+- Open **EV6 Dashboard** from the Kia app menu. The head unit draws the dashboard, with CarPlay track details, EV battery,
+  range, charging and conditioning, and separate media and navigation volume controls below the two temperatures.
+  The smaller **EV6** widget uses Kia's HMG-API split-screen panel and shows EV battery, 12V battery and conditioning.
+- The dashboard uses HMG-API's guarded vehicle commands for Park-only charge-port open, seat heat and ventilation, wheel heat,
+  battery conditioning, and ambient colour and brightness. Kia's own climate screen is available from the dashboard.
+- CarPlay sends one Home request when first opened after connecting, even if it connects in the background.
+  Audio and climate writes carry their originating session. The CarPlay Volume page omits the unmapped **Musik** row.
+  The optional stock pop-up filters require fresh feedback from the corresponding CarPlay panel.
+
+See [EV6 install and test](docs/INSTALL-EV6.md) for dashboard setup and first checks.
+
+## Changes in ev6.11
+
+- Choose a bottom or side CarPlay dock in HMG-API. The bottom dock is the default and includes the climate bar.
+- **Vehicle → Body** shows door, lock, trunk, parking-brake and speed readings. Unavailable readings appear as a dash.
+- Optional rear seat heat in **Vehicle → Comfort** uses the EV6's two-step heater option and live state for each seat.
+- Optional climate pop-up filtering targets the two stock notification tags observed in Geijoh's Santa Fe port.
+- At startup, ask for the CarPlay app grid once if DiPO exposes a named Home control and CarPlay is on screen.
+  Host testing covers the request and its cancellation. The EV6 receiver and iPhone still need an on-car check.
+- Volume selection is available in **Vehicle → Volume**. The current layout interface offers dock position and
+  climate placement. A supported way to place volume controls beneath both temperatures has not been found.
+
+## Changes in ev6.10
+
+- Build against HMG-API 1.1.0. The [stable upgrade bundle](docs/HMG-UPGRADE.md) includes Wireless 2.2.0 and an
+  optional EV Routing 0.5.2 stage. The current themed-routing setup remains the default.
+- Register the Ultra theme through Wireless's shared CarPlay identity API when selected. The migration needs a
+  fresh pairing to validate theme download, climate and Apple Maps routing together.
+- Add optional HMG-API battery preconditioning. The Vehicle app shows controller progress and actual vehicle
+  feedback. HMG-API applies the start checks and this mod checks ownership before requesting a stop.
+- Record video diagnostics per connection, establish notification baselines on reconnect, and reuse the charging
+  sample in the diagnostic log. Charging power and time scales still need a comparison with Kia's EV page.
+
+## Changes in ev6.9
+
+Remove the inherited DAB/FM tuner from the vehicle description the iPhone reads on connection and during the session.
+Cached tuner requests return an unavailable or unsupported response. Manual phone media buttons and volume integration
+are still available. Confirm the connection behavior on the EV6 after updating and restarting.
 
 ## Changes in ev6.8
 
@@ -138,7 +197,7 @@ No manufacturer binary is included; no other firmware recipe is imported.
 
 ## Install and test
 
-For the existing installation, use **`cp-climate-1.3.3-ev6.8-usb.zip`** from the GitHub release.
+For the existing installation, use **`cp-climate-1.3.3-ev6.15-usb.zip`**.
 Keep the existing wireless and theme-enabled routing mods. See [installation and test steps](docs/INSTALL-EV6.md).
 The complete `carplay-ultra-lite-ev6-1.3.3-ev6.8-install-usb.zip` also carries the unchanged signed routing dependency
 and its source for an installation that needs it. The checker USB ZIP is optional for this car.
@@ -152,8 +211,7 @@ The old checker also accepted invalid seat-state values, which is corrected here
 - The old recirculation OFF command `vr(11, 2, 0)` left the observed intake state on.
   ev6.7's learning prompt did not advance on the owner's unit. ev6.8 corrects the capture and persistence path;
   successful learning and subsequent fresh-air operation still need an on-car check.
-- CarPlay's integrated Radio backend is unimplemented; the DAB message does not establish a tuner fault.
-  Use Kia's own menu for its FM radio. The old Radio/resume shortcut is removed.
+- Use Kia's own menu for FM radio. The EV6 mod omits the integrated tuner from its CarPlay description.
 - Visual freezing needs on-car diagnosis. A running discarded cluster stream does not prove the center video is healthy.
 - Themes do not replace the EV6 driver's instrument display; `ClusterSink` discards the separate Ultra cluster video.
 - Charging-method names do not establish units or callbacks. HMG-API's EV6 map identifies `getBatSoc()` as **12 V SOC**;
@@ -163,8 +221,8 @@ The old checker also accepted invalid seat-state values, which is corrected here
 - Audio streams 14/13/11/12, maximum volume 45, and Launchpad preconditioning retain upstream assumptions.
   Volume-key interception, ADB keepalive and drive logging remain off by default.
 - Missing optional apps keep their rows to preserve the schema; their shortcuts have no action.
-- The battery-preconditioning switch requires the separate Launchpad / Precondition app. Diagnose a missing app,
-  rejected Start, or missing feedback using the [local offline collector](docs/PRECONDITIONING-DIAGNOSTICS.md).
+- The battery-preconditioning switch defaults to the separate Precondition app. For that path, diagnose rejected
+  requests and missing feedback with the [local offline collector](docs/PRECONDITIONING-DIAGNOSTICS.md).
 
 Primary interface references: [HMG vehicle commands](https://github.com/Open-HMG/HMG-API/blob/main/docs/vehicle-commands.md),
 [EV6 framework map](https://github.com/Open-HMG/HMG-API/blob/main/maps/kia/ev6/usa/260507/framework.json),
@@ -185,14 +243,16 @@ After changing page rows or version, regenerate the description and native segme
 python3 tools/build_description.py --android-jar /path/to/android.jar --sdk /path/to/hmgapi-sdk
 python3 tools/rebuild_segment.py --zig /path/to/zig
 python3 tools/test.py --android-jar /path/to/android.jar --sdk /path/to/hmgapi-sdk
-python3 tools/package.py mod --d8-jar /path/to/r8.jar --sdk /path/to/hmgapi-sdk --android-jar /path/to/android.jar
+python3 tools/package.py mod --d8-jar /path/to/r8.jar --sdk /path/to/hmgapi-sdk --android-jar /path/to/android.jar --android-build-tools /path/to/build-tools/34.0.0
 python3 tools/package.py check --d8-jar /path/to/r8.jar --sdk /path/to/hmgapi-sdk --android-jar /path/to/android.jar
-python3 tools/bundle.py --upstream-bundle /path/to/carplay-ultra-lite-bundle-1.0.0.zip --mod-package out/mod/cp-climate-1.3.3-ev6.8.zip --sdk /path/to/hmgapi-sdk
-python3 tools/build_hmg_upgrade.py --assets /path/to/verified-rc7-assets --mod-package out/mod/cp-climate-1.3.3-ev6.8.zip --sdk /path/to/rc7-sdk
+python3 tools/bundle.py --upstream-bundle /path/to/carplay-ultra-lite-bundle-1.0.0.zip --mod-package out/mod/cp-climate-1.3.3-ev6.15.zip --sdk /path/to/hmgapi-sdk
+python3 tools/build_hmg_upgrade.py --assets /path/to/verified-stable-assets --mod-package out/mod/cp-climate-1.3.3-ev6.15.zip --sdk /path/to/hmgapi-sdk
 ```
 
 `test.py` also uses Python `cryptography` for the independent encrypted transport test.
 `test_video.py` uses only local TLS/HTTP fixtures and verifies the pinned library downloads.
+Mod packaging signs the Android 4.4 dashboard APK with `dashboard-key.p12` and `dashboard-key.pass` stored alongside
+the mod's author key. Keep both files for later APK updates.
 `rebuild_segment.py` needs clang, Zig's linker and pyelftools. It reuses pinned stock bindings and guards;
 it cannot port another stock library. That still requires its stock file and the original `tools/build.py` workflow.
 Tool versions and checksums are in [tools/toolchain.json](tools/toolchain.json).

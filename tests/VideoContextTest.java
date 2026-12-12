@@ -49,6 +49,16 @@ public final class VideoContextTest {
         context.opened(old, true);
         check("an older launch completion cannot replace newer context", context.describe().contains("lastVehicleLaunch=open_ev")
                 && context.describe().contains("target=unknown phase=requested"));
+        long previous = context.sessionId();
+        int allowed = 0;
+        for (int i = 0; i <= VideoContext.MAX_DIAGNOSTICS; i++) if (context.allowDiagnostic()) allowed++;
+        check("one connection has a bounded diagnostic budget", allowed == VideoContext.MAX_DIAGNOSTICS);
+        context.session(true);
+        check("duplicate start callbacks keep the current connection and budget", context.sessionId() == previous && !context.allowDiagnostic());
+        context.session(false);
+        check("disconnect clears the active connection", context.sessionId() == 0);
+        context.session(true);
+        check("a reconnect starts a new diagnostic budget", context.sessionId() > previous && context.allowDiagnostic());
         if (fails != 0) throw new AssertionError(fails + " failed");
     }
 }

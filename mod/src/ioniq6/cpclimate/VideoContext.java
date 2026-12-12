@@ -3,6 +3,7 @@ package ioniq6.cpclimate;
 /** Passive context at video events. Foreground is a task snapshot, not a claim that frames are moving. */
 final class VideoContext {
     static final long RECENT_MS = 10000;
+    static final int MAX_DIAGNOSTICS = 160;
     interface Clock { long now(); }
     interface Foreground { String topPackage() throws Exception; }
 
@@ -20,6 +21,8 @@ final class VideoContext {
     private final Clock clock;
     private final Foreground foreground;
     private boolean active;
+    private long sessionNumber;
+    private int diagnostics;
     private Opening last;
 
     VideoContext(Clock clock, Foreground foreground) {
@@ -28,8 +31,25 @@ final class VideoContext {
     }
 
     synchronized void session(boolean on) {
-        if (on && !active) last = null;
+        if (on && !active) {
+            last = null;
+            sessionNumber++;
+            diagnostics = 0;
+        }
         active = on;
+    }
+
+    synchronized long sessionId() { return active ? sessionNumber : 0; }
+
+    boolean carPlayVisible() {
+        try { return sessionId() != 0 && "com.daudio.app.dipo".equals(foreground.topPackage()); }
+        catch (Exception denied) { return false; }
+    }
+
+    synchronized boolean allowDiagnostic() {
+        if (diagnostics >= MAX_DIAGNOSTICS) return false;
+        diagnostics++;
+        return true;
     }
 
     synchronized Opening opening(String id, String target) {
@@ -44,13 +64,16 @@ final class VideoContext {
         String top = null;
         try { top = foreground.topPackage(); } catch (Throwable ignored) { /* unknown, not false */ }
         final boolean connected;
+        final long number;
         final Opening opening;
         synchronized (this) {
             connected = active;
+            number = sessionNumber;
             opening = last;
         }
         String visible = top == null ? "unknown" : Boolean.toString(connected && "com.daudio.app.dipo".equals(top));
-        String text = "sessionActive=" + connected + " carplayVisible=" + visible + " topPackage=" + (top == null ? "unknown" : top);
+        String text = "session=" + number + " sessionActive=" + connected + " carplayVisible=" + visible
+                + " topPackage=" + (top == null ? "unknown" : top);
         if (opening == null) return text + " lastVehicleLaunch=none";
         long age = Math.max(0, clock.now() - opening.at);
         return text + " lastVehicleLaunch=" + opening.id + " target=" + opening.target + " phase=" + opening.phase

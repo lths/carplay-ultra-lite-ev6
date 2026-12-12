@@ -2,6 +2,7 @@ package ioniq6.cpclimate;
 
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -11,24 +12,58 @@ import java.util.zip.CRC32;
  * Only front comfort controls are added; the EV6's tested vehicle commands remain in CarClimate. */
 final class VehicleDescription {
     static volatile boolean seatCooling, wheelHeat;
-    static final long NOW_PLAYING_SOURCE = 4354, WHEEL_SERVICE = 571, WHEEL_LEVEL = 572;
+    static final long WHEEL_SERVICE = 571, WHEEL_LEVEL = 572;
     static final long COOLING_MIN = -4;
+    private static final long RADIO_ACCESSORY = 4096, NOW_PLAYING_ACCESSORY = 4352;
+    private static final long NOW_PLAYING_SERVICE = 4353, NOW_PLAYING_SOURCE = 4354;
+
+    static boolean isRadioIid(long iid) {
+        return iid >= RADIO_ACCESSORY && iid < NOW_PLAYING_ACCESSORY;
+    }
+
+    static boolean isTunerCommand(long iid) {
+        return iid >= 4364 && iid <= 4366; // tune by ID, tune by frequency, change source
+    }
+
+    static boolean isUnavailableIid(long iid) {
+        return isRadioIid(iid) || (iid >= 2316 && iid <= 2319); // unused independent music volume service
+    }
 
     @SuppressWarnings("unchecked")
     static byte[] apply(byte[] bytes, Map<Long, Object> values, Map<Long, String> names,
             java.util.Set<Long> writable, java.util.Set<Long> shared) {
         List<Object> accessories = (List<Object>) OpackCodec.decode(bytes);
         Map<Object, Object> seat = null, climate = null;
-        for (Object a : accessories) for (Object s : (List<Object>) ((Map<?, ?>) a).get("services")) {
-            Map<Object, Object> service = (Map<Object, Object>) s;
-            if (Long.valueOf(513).equals(service.get("iid"))) climate = service;
-            for (Object c : (List<Object>) service.get("characteristics")) {
-                Map<Object, Object> ch = (Map<Object, Object>) c;
-                long iid = OpackCodec.asLong(ch.get("iid"));
-                if (iid == NOW_PLAYING_SOURCE) ch.put("initialValue", "");
-                if (iid == ClimateMap.DRIVER_SEAT_LEVEL) seat = ch;
-                if (seatCooling && (iid == ClimateMap.DRIVER_SEAT_LEVEL || iid == ClimateMap.PASSENGER_SEAT_LEVEL))
-                    ch.put("minimumValue", COOLING_MIN);
+        for (Iterator<Object> it = accessories.iterator(); it.hasNext(); ) {
+            Map<?, ?> accessory = (Map<?, ?>) it.next();
+            // This receiver has no vehicle tuner backend to advertise to the phone.
+            if (Long.valueOf(RADIO_ACCESSORY).equals(accessory.get("iid"))) {
+                it.remove();
+                continue;
+            }
+            for (Iterator<?> services = ((List<?>) accessory.get("services")).iterator(); services.hasNext(); ) {
+                Map<Object, Object> service = (Map<Object, Object>) services.next();
+                long serviceIid = OpackCodec.asLong(service.get("iid"));
+                if (serviceIid == 2316) {
+                    services.remove();
+                    continue;
+                }
+                if (serviceIid == 513) climate = service;
+                if (serviceIid == NOW_PLAYING_SERVICE) {
+                    List<?> controls = (List<?>) service.get("controls");
+                    for (Iterator<?> commands = controls.iterator(); commands.hasNext(); ) {
+                        Map<?, ?> command = (Map<?, ?>) commands.next();
+                        if (isTunerCommand(OpackCodec.asLong(command.get("iid")))) commands.remove();
+                    }
+                }
+                for (Object c : (List<?>) service.get("characteristics")) {
+                    Map<Object, Object> ch = (Map<Object, Object>) c;
+                    long iid = OpackCodec.asLong(ch.get("iid"));
+                    if (iid == NOW_PLAYING_SOURCE) ch.put("initialValue", "");
+                    if (iid == ClimateMap.DRIVER_SEAT_LEVEL) seat = ch;
+                    if (seatCooling && (iid == ClimateMap.DRIVER_SEAT_LEVEL || iid == ClimateMap.PASSENGER_SEAT_LEVEL))
+                        ch.put("minimumValue", COOLING_MIN);
+                }
             }
         }
         if (climate == null || seat == null) throw new IllegalStateException("missing climate/seat templates");

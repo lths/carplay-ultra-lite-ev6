@@ -1,0 +1,41 @@
+package ioniq6.cpclimate;
+
+/** Ownership checks for the EV6 Bluetooth app's automatic incoming-call screen. */
+final class CallPopupPolicy {
+    static final String BLUETOOTH_APP = "com.hkmc.bluetooth";
+    private static final String INCOMING_ACTION = "android.bluetooth.intent.action.INCOMING_CALL";
+    private static final String CALL_SCREEN = "com.android.phone.InCallScreen";
+    private static final int ACTIVE = 2, INCOMING = 4, WAITING = 5; // MobisBTCallInfo
+
+    enum Decision { SHOW_KIA, KEEP_CARPLAY, CALL_ENDED }
+
+    private CallPopupPolicy() {}
+
+    static boolean automatic(String action, String targetPackage, boolean numberMarker, boolean cameraOff,
+                             String componentPackage, String componentClass) {
+        return INCOMING_ACTION.equals(action) && BLUETOOTH_APP.equals(targetPackage) && numberMarker && !cameraOff
+                && (componentClass == null || (BLUETOOTH_APP.equals(componentPackage) && CALL_SCREEN.equals(componentClass)));
+    }
+
+    static boolean samePhone(String expected, String actual) {
+        return expected != null && !expected.isEmpty() && expected.equalsIgnoreCase(actual);
+    }
+
+    static boolean canWait(boolean carPlayVisible, boolean connected, String carPlayPhone, String handsFreePhone,
+                           int handsFreeCall, boolean bluetoothAudioOff) {
+        return carPlayVisible && connected && samePhone(carPlayPhone, handsFreePhone) && bluetoothAudioOff
+                && (handsFreeCall == INCOMING || handsFreeCall == WAITING);
+    }
+
+    static Decision decide(boolean enabled, boolean carPlayVisible, boolean connected,
+                           String originalPhone, String handsFreePhone, String carPlayPhone,
+                           Integer handsFreeCall, int carPlayCall, boolean bluetoothAudioOff) {
+        if (handsFreeCall != null && (handsFreeCall == 0 || handsFreeCall == -1)) return Decision.CALL_ENDED;
+        if (handsFreePhone != null && !samePhone(originalPhone, handsFreePhone)) return Decision.CALL_ENDED;
+        if (enabled && carPlayVisible && connected && bluetoothAudioOff && handsFreeCall != null
+                && (handsFreeCall == ACTIVE || handsFreeCall == INCOMING || handsFreeCall == WAITING)
+                && samePhone(originalPhone, handsFreePhone) && samePhone(originalPhone, carPlayPhone) && carPlayCall > 0)
+            return Decision.KEEP_CARPLAY;
+        return Decision.SHOW_KIA;
+    }
+}
