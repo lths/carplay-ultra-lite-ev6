@@ -1,7 +1,8 @@
-# EV6 ev6.15 update and test
+# EV6 ev6.16 update and test
 
-For the owner's existing installation, use **cp-climate-1.3.3-ev6.15-usb.zip**.
-This update adds **Keep incoming calls on the CarPlay screen**. Open **EV6 Dashboard** from
+For the owner's existing installation, use **cp-climate-1.3.3-ev6.16-usb.zip**.
+This update tightens incoming-call ownership checks and fixes reconnect handling for Vehicle controls and parked video.
+Open **EV6 Dashboard** from
 **CarPlay → Vehicle → Head unit** or Kia's app menu.
 The dashboard's **Now Playing** card provides **Previous**, **Play**, **Pause** and **Next**.
 The Home request waits for the first foreground opening of CarPlay. Shared theme registration and HMG-API
@@ -20,14 +21,14 @@ The optional migration to EV Routing 0.5.2 and the shared theme is described in 
 
 1. Confirm HMG-API is **1.1.0-rc.1 or later**. The new video observer hooks require that version.
 2. Unzip the update USB ZIP. Copy **HMGAPI** and **CarPlayUltraLite-Logs** to the USB stick root.
-3. In HMG-API, select **Check USB updates**, install **CarPlay Ultra-Lite 1.3.3-ev6.15**, apply and restart the unit.
+3. In HMG-API, select **Check USB updates**, install **CarPlay Ultra-Lite 1.3.3-ev6.16**, apply and restart the unit.
    Keep the working official wireless mod and the existing theme-enabled routing mod enabled.
 4. Keep **CarPlay Ultra** on in this mod and the matching **CarPlay theme** on in the routing mod.
 5. Reconnect CarPlay. Remove the installation USB stick while establishing wireless CarPlay.
    If CarPlay still shows or opens Apple's **Radio** app, or the Climate controls remain absent, forget the car
    on both the head unit and the iPhone (**Settings → General → CarPlay**, plus Bluetooth), then pair again to
    refresh the cached vehicle description.
-6. Check for **1.3.3-ev6.15** under CarPlay's **Vehicle → Head unit** section.
+6. Check for **1.3.3-ev6.16** under CarPlay's **Vehicle → Head unit** section.
 
 ## Incoming calls
 
@@ -38,6 +39,7 @@ The optional migration to EV Routing 0.5.2 and the shared theme is described in 
 3. If Kia still takes over during an active wireless CarPlay connection, collect the USB log just after the test.
    `CALLUI` lines record the decision without caller numbers or Bluetooth addresses. The setting is under
    **HMG-API → Mods → CarPlay Ultra-Lite → Settings** and takes effect after restarting the head unit.
+   Only DiPO controller value `1` confirms CarPlay ownership. This filter leaves audio routing unchanged.
 
 ## Dashboard and split screen
 
@@ -137,6 +139,8 @@ are not supported. Start with an unprotected H.264/AAC MP4 or HLS stream; there 
 The car shows video with a separate overlay containing close, pause/play, seek, fit/fill/stretch and captions when
 the stream supplies them. Audio stays on the phone's normal CarPlay path. Close or use the car's Home key to return
 to CarPlay. Confirm that normal CarPlay still works after closing video and after disconnect/reconnect.
+While parked, disconnect during playback and reconnect. Confirm the old video disappears, the new session
+starts without resuming it, and a newly selected video opens normally.
 
 Video is withheld unless the named `getGearPStatus()` getter reports `1` and its latest sample is no more than
 1.5 seconds old. The getter is polled every 500 ms; a second watchdog checks freshness on the player loop.

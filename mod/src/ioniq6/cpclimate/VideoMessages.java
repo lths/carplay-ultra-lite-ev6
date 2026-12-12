@@ -45,16 +45,18 @@ final class VideoMessages extends Thread {
 
     static volatile VideoMessages instance;
     static volatile Method engineMessage, engineShow;
-    static volatile Method engineStop;
+    static volatile Method engineStop, engineSession;
+    static volatile long session;
 
     /** loads the engine if this build has it: Video.init(context); false if not */
     static boolean startEngine(Object context) {
         try {
             Class<?> v = Class.forName("ioniq6.cpclimate.video.Video", true, VideoMessages.class.getClassLoader());
             v.getMethod("init", android.content.Context.class).invoke(null, context);
-            engineMessage = v.getMethod("onMessage", long.class, Map.class);
-            engineShow = v.getMethod("onShowRequested");
+            engineMessage = v.getMethod("onMessage", long.class, long.class, Map.class);
+            engineShow = v.getMethod("onShowRequested", long.class);
             engineStop = v.getMethod("onParkLost", String.class);
+            engineSession = v.getMethod("onSession", long.class);
             return true;
         } catch (ClassNotFoundException e) {
             return false;
@@ -65,10 +67,29 @@ final class VideoMessages extends Thread {
         }
     }
 
-    /** the engine's answer or notification to the phone */
-    static void engineSend(long sid, Map<String, Object> message) {
+    /** Block new work until the player's main-thread transition has been enqueued. */
+    static void sessionChanged(long next) {
+        session = 0;
         VideoMessages v = instance;
-        if (v != null) v.sendAnswer(sid, message);
+        if (v != null) {
+            v.outbox.clear();
+            v.itemUuid = null;
+        }
+        try {
+            if (engineSession == null) return;
+            engineSession.invoke(null, next);
+            session = next;
+        } catch (Throwable t) {
+            VideoUi.enabled = false;
+            stopEngine("CarPlay session change failed");
+            engineLog("session change failed: " + t.getClass().getSimpleName());
+        }
+    }
+
+    /** the engine's answer or notification to the phone */
+    static void engineSend(long owner, long sid, Map<String, Object> message) {
+        VideoMessages v = instance;
+        if (v != null) v.sendAnswer(owner, sid, message);
     }
 
     static void engineLog(String m) {
@@ -92,6 +113,8 @@ final class VideoMessages extends Thread {
             while (true) {
                 DatagramPacket p = new DatagramPacket(buf, buf.length);
                 s.receive(p);
+                long owner = session;
+                if (owner == 0) continue;
                 try {
                     int n = p.getLength();
                     ++count;
@@ -101,8 +124,8 @@ final class VideoMessages extends Thread {
                     if (!info || count < 10 || count % 30 == 0) out.log("VIDEO message " + count + " stream=" + sid(buf) + " bytes=" + n + " " + summary(m));
                     if (m != null) {
                         Method e = engineMessage;
-                        if (e != null) e.invoke(null, sid(buf), m);
-                        else answer(sid(buf), m);
+                        if (e != null) e.invoke(null, owner, sid(buf), m);
+                        else answer(owner, sid(buf), m);
                     }
                 } catch (Exception e) {
                     out.log("VIDEO message " + count + " not read: " + e.getClass().getSimpleName());
@@ -133,12 +156,12 @@ final class VideoMessages extends Thread {
     }
 
     /** answers the phone's requests (and remembers its item) */
-    void answer(long sid, Map<?, ?> m) {
+    void answer(long owner, long sid, Map<?, ?> m) {
         Object type = m.get("type");
         if ("insertPlayQueueItem".equals(type) && m.get("item") instanceof Map) itemUuid = ((Map<?, ?>) m.get("item")).get("uuid");
         Map<String, Object> reply = reply(m, itemUuid);
         if (reply == null) return;
-        sendAnswer(sid, reply);
+        sendAnswer(owner, sid, reply);
     }
 
     /**
@@ -146,7 +169,8 @@ final class VideoMessages extends Thread {
      * answers from the main thread (ExoPlayer's looper), where Android refuses sockets
      * (NetworkOnMainThreadException, 2026-11-10).
      */
-    void sendAnswer(long sid, Map<String, Object> reply) {
+    void sendAnswer(long owner, long sid, Map<String, Object> reply) {
+        if (owner == 0 || owner != session) return;
         synchronized (outbox) {
             if (sender == null) {
                 sender = new Thread("cp-climate-video-answers") {
@@ -161,7 +185,7 @@ final class VideoMessages extends Thread {
                             }
                             @SuppressWarnings("unchecked")
                             Map<String, Object> m = (Map<String, Object>) next[1];
-                            sendNow((Long) next[0], m);
+                            if ((Long) next[2] == session) sendNow((Long) next[0], m);
                         }
                     }
                 };
@@ -169,7 +193,7 @@ final class VideoMessages extends Thread {
                 sender.start();
             }
         }
-        if (!outbox.offer(new Object[] { sid, reply })) out.log("VIDEO answer dropped, queue full");
+        if (!outbox.offer(new Object[] { sid, reply, owner })) out.log("VIDEO answer dropped, queue full");
     }
 
     final java.util.concurrent.LinkedBlockingQueue<Object[]> outbox = new java.util.concurrent.LinkedBlockingQueue<Object[]>(256);

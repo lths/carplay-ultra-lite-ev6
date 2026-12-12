@@ -1,7 +1,7 @@
 # CarPlay Ultra-Lite for EV6
 
 Development port for a **2024 Kia EV6, Gen5W USA firmware 260507**. Current test version:
-**1.3.3-ev6.15**. Based on [SafariForest's CarPlay Ultra-Lite 1.3.3](https://github.com/SafariForest/carplay-ultra-lite-gen5w/releases/tag/v1.3.3-test).
+**1.3.3-ev6.16**. Based on [SafariForest's CarPlay Ultra-Lite 1.3.3](https://github.com/SafariForest/carplay-ultra-lite-gen5w/releases/tag/v1.3.3-test).
 Requires working wireless CarPlay, **HMG-API 1.1.0-rc.1 or later**, and the existing theme-enabled routing dependency.
 The owner uses iOS 27.2 and confirms **ventilation, wheel heat, range, odometer and battery percentage work**
 on ev6.2. The November 17 control trace also confirms passenger seat-heat OFF, wheel on/off, and low ventilation
@@ -10,6 +10,17 @@ see the [diagnostic finding and USB installation path](docs/PRECONDITIONING-DIAG
 
 This independently hosted repository retains upstream history and an `upstream` remote.
 [UPSTREAM.md](UPSTREAM.md) preserves the original documentation.
+
+## Changes in ev6.16
+
+- The incoming-call filter checks for DiPO's controller value (`1`) both at launch and after the 450 ms wait.
+  Kia handles an unconfirmed call. This setting controls the screen and leaves audio routing unchanged.
+- Replacing a CarPlay connection closes the old parked-video player and clears its saved video credentials.
+  A late disconnect from the old service leaves the new connection alone.
+- Vehicle button and switch callbacks release the page lock before checking session ownership.
+  This fixes a freeze during reconnects reproduced in host tests.
+
+These changes still need validation on the EV6.
 
 ## Changes in ev6.15
 
@@ -197,7 +208,7 @@ No manufacturer binary is included; no other firmware recipe is imported.
 
 ## Install and test
 
-For the existing installation, use **`cp-climate-1.3.3-ev6.15-usb.zip`**.
+For the existing installation, use **`cp-climate-1.3.3-ev6.16-usb.zip`**.
 Keep the existing wireless and theme-enabled routing mods. See [installation and test steps](docs/INSTALL-EV6.md).
 The complete `carplay-ultra-lite-ev6-1.3.3-ev6.8-install-usb.zip` also carries the unchanged signed routing dependency
 and its source for an installation that needs it. The checker USB ZIP is optional for this car.
@@ -234,7 +245,7 @@ Fast host checks need Python 3.9+, JDK 11+ and clang. Full checks compile agains
 
 ```sh
 python3 tools/test.py --android-jar /path/to/android.jar --sdk /path/to/hmgapi-sdk
-python3 tools/test_video.py
+python3 tools/test_video.py --player
 ```
 
 After changing page rows or version, regenerate the description and native segment before testing/packaging:
@@ -245,8 +256,8 @@ python3 tools/rebuild_segment.py --zig /path/to/zig
 python3 tools/test.py --android-jar /path/to/android.jar --sdk /path/to/hmgapi-sdk
 python3 tools/package.py mod --d8-jar /path/to/r8.jar --sdk /path/to/hmgapi-sdk --android-jar /path/to/android.jar --android-build-tools /path/to/build-tools/34.0.0
 python3 tools/package.py check --d8-jar /path/to/r8.jar --sdk /path/to/hmgapi-sdk --android-jar /path/to/android.jar
-python3 tools/bundle.py --upstream-bundle /path/to/carplay-ultra-lite-bundle-1.0.0.zip --mod-package out/mod/cp-climate-1.3.3-ev6.15.zip --sdk /path/to/hmgapi-sdk
-python3 tools/build_hmg_upgrade.py --assets /path/to/verified-stable-assets --mod-package out/mod/cp-climate-1.3.3-ev6.15.zip --sdk /path/to/hmgapi-sdk
+python3 tools/bundle.py --upstream-bundle /path/to/carplay-ultra-lite-bundle-1.0.0.zip --mod-package out/mod/cp-climate-1.3.3-ev6.16.zip --sdk /path/to/hmgapi-sdk
+python3 tools/build_hmg_upgrade.py --assets /path/to/verified-stable-assets --mod-package out/mod/cp-climate-1.3.3-ev6.16.zip --sdk /path/to/hmgapi-sdk
 ```
 
 `test.py` also uses Python `cryptography` for the independent encrypted transport test.

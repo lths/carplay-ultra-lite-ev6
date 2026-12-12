@@ -102,7 +102,7 @@ final class CarPlayCallPopup {
                 report("Kia launch allowed; " + state.describe());
                 return;
             }
-            if (state.carPlayCall > 0) {
+            if (CallPopupPolicy.carPlayOwnsCall(state.carPlayCall)) {
                 clearStartFlags(state.phoneApp);
                 pendingPhone = null;
                 p.setResult(null);

@@ -11,11 +11,10 @@ final class ParkedVideo extends Thread {
     final ParkedState state = new ParkedState();
     final int code = CarApi.code(IFACE, "getGearPStatus", "()I");
     final VsChannel.Log out;
-    volatile boolean session;
     ParkedVideo(VsChannel.Log out) { super("cp-climate-video-park"); this.out = out; setDaemon(true); instance = this; }
     static boolean allowed() {
         ParkedVideo p = instance;
-        return p != null && p.session && p.state.allowed(SystemClock.elapsedRealtime());
+        return p != null && VideoMessages.session != 0 && p.state.allowed(SystemClock.elapsedRealtime());
     }
     @Override public void run() {
         int lastRaw = Integer.MIN_VALUE;

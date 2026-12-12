@@ -33,7 +33,7 @@ public final class CpClimate extends ModEntry {
     /** left in DiPO's files folder at each CarPlay session when adb_keepalive is on; svc/helper.sh acts on it */
     static final String ADB_REQUEST = "cpc-adb-req";
     /** shown on the Vehicle page; keep in step with mod.json */
-    static final String VERSION = "1.3.3-ev6.15";
+    static final String VERSION = "1.3.3-ev6.16";
     static final String GUARD_FILE = "cp-climate-guard";
     static final int GUARD_STARTS = 2;
     static final long GUARD_MS = 10 * 60 * 1000L;
@@ -94,7 +94,6 @@ public final class CpClimate extends ModEntry {
         new File(dir, ProjectionFeedback.VOLUME).delete();
         final File climateFeedback = new File(dir, ProjectionFeedback.CLIMATE);
         climateFeedback.delete();
-        final java.util.concurrent.atomic.AtomicReference<Object> projection = new java.util.concurrent.atomic.AtomicReference<Object>();
         final VsChannel[] lanes = new VsChannel[2];
         guard = new File(dir, GUARD_FILE);
         List<Long> starts = recentStarts();
@@ -123,7 +122,10 @@ public final class CpClimate extends ModEntry {
             int extraBits = m.settingBoolean("video_playback", false) ? 1 : 0;
             VehicleDescription.seatCooling = m.settingBoolean("native_seat_cooling", true);
             VehicleDescription.wheelHeat = m.settingBoolean("native_wheel_heat", true);
-            clearVideoParameters(dir);
+            if (!clearVideoParameters(dir)) {
+                extraBits = 0;
+                m.log("VIDEO playback disabled after startup cleanup failed");
+            }
             writeNumber(dir, "cpc-xenable", extraBits, "optional parked video");
             writeNumber(dir, "cpc-hid", 0, "LIVI input devices in /info");   // on, iOS drew a knob-focus box
             // M2: the vehicle state data streams the native SETUP handler sends the phone to;
@@ -208,24 +210,13 @@ public final class CpClimate extends ModEntry {
             // the car asks for no layout, so the phone keeps what was picked on its Themes page
             if (uiSync) new UiSyncChannel(dir, log, UiSync.layout("off")).start();
         }
+        final Projection projection = new Projection(video, filesDir, lanes, m::log);
         m.hook(app.classLoader, "dipo.carplay.session_started", new MethodHook() {
             @Override
             protected void afterHookedMethod(Param p) {
-                Object previous = projection.getAndSet(p.thisObject);
-                if (previous != null && previous != p.thisObject) {
-                    if (lanes[0] != null) lanes[0].endSession();
-                    climateFeedback.delete();
-                    if (CarAudio.instance != null) CarAudio.instance.projectionEnded();
-                    video.session(false);
-                }
-                IapBridge.carPlay = p.thisObject;
-                video.session(true);
+                if (!projection.start(p.thisObject, m.settingBoolean("carplay_home_on_connect", true))) return;
                 m.log("VIDEO CarPlay connected session=" + video.sessionId() + " startedAtMs=" + android.os.SystemClock.elapsedRealtime());
-                if (ParkedVideo.instance != null) ParkedVideo.instance.session = true;
-                if (VideoUi.enabled) VideoUi.install(p.thisObject, p.thisObject.getClass().getClassLoader());
                 m.log("MEDIA startup " + video.describe());
-                if (media != null) media.started(p.thisObject, m.settingBoolean("carplay_home_on_connect", true)
-                        ? video::carPlayVisible : null);
                 copyLater(COPY_DELAY_MS, false);
                 // test aid (setting adb_keepalive): CarPlay connecting takes the USB port from adb; the root
                 // service (svc/helper.sh) switches it back a few seconds after this request
@@ -240,17 +231,9 @@ public final class CpClimate extends ModEntry {
         m.hook(app.classLoader, "dipo.carplay.session_finalized", new MethodHook() {
             @Override
             protected void afterHookedMethod(Param p) {
-                if (!projection.compareAndSet(p.thisObject, null)) return;
-                if (media != null) media.ended(p.thisObject);
-                long ended = video.sessionId();
-                video.session(false);
-                if (lanes[0] != null) lanes[0].endSession();
-                climateFeedback.delete();
-                if (CarAudio.instance != null) CarAudio.instance.projectionEnded();
+                long ended = projection.finish(p.thisObject);
+                if (ended == 0) return;
                 m.log("VIDEO CarPlay disconnected session=" + ended + " endedAtMs=" + android.os.SystemClock.elapsedRealtime());
-                if (ParkedVideo.instance != null) ParkedVideo.instance.session = false;
-                VideoMessages.stopEngine("CarPlay session ended");
-                clearVideoParameters(filesDir);
                 copyLater(COPY_DELAY_MS, false);
             }
         });
@@ -316,10 +299,66 @@ public final class CpClimate extends ModEntry {
         }
     }
 
-    /** Session credentials must not survive a receiver restart or disconnect. */
-    static void clearVideoParameters(File dir) {
-        new File(dir, "cpc-video-proxy.bplist").delete();
-        new File(dir, "cpc-video-params.bplist").delete();
+    /** Serialize a replacement with the previous service's finalizer, even if it arrives late. */
+    static final class Projection {
+        private final VideoContext video;
+        private final File dir;
+        private final VsChannel[] lanes;
+        private final VsChannel.Log log;
+        private Object current;
+
+        Projection(VideoContext video, File dir, VsChannel[] lanes, VsChannel.Log log) {
+            this.video = video;
+            this.dir = dir;
+            this.lanes = lanes;
+            this.log = log;
+        }
+
+        synchronized boolean start(Object service, boolean home) {
+            if (service == null || current == service) return false;
+            if (current != null) {
+                long ended = finish(current);
+                log.log("VIDEO CarPlay replaced session=" + ended);
+            }
+            current = service;
+            IapBridge.carPlay = service;
+            video.session(true);
+            if (VideoUi.enabled) {
+                VideoUi.install(service, service.getClass().getClassLoader());
+                VideoMessages.sessionChanged(video.sessionId());
+            }
+            if (media != null) media.started(service, home ? video::carPlayVisible : null);
+            return true;
+        }
+
+        synchronized long finish(Object service) {
+            if (service == null || current != service) return 0;
+            current = null;
+            long ended = video.sessionId();
+            video.session(false);
+            IapBridge.carPlay = null;
+            VideoMessages.sessionChanged(0);
+            VideoUi.detach(service);
+            if (!clearVideoParameters(dir)) {
+                VideoUi.enabled = false;
+                log.log("VIDEO playback disabled after session cleanup failed");
+            }
+            if (media != null) media.ended(service);
+            if (lanes[0] != null) lanes[0].endSession();
+            new File(dir, ProjectionFeedback.CLIMATE).delete();
+            if (CarAudio.instance != null) CarAudio.instance.projectionEnded();
+            return ended;
+        }
+    }
+
+    /** Clear only the optional player's credentials. Vehicle-state lanes have separate keys. */
+    static boolean clearVideoParameters(File dir) {
+        boolean cleared = true;
+        for (String name : new String[]{"cpc-video-proxy.bplist", "cpc-video-params.bplist", "cpc-vs-4.key", "cpc-vs-5.key"}) {
+            File file = new File(dir, name);
+            if (!file.delete() && file.exists()) cleared = false;
+        }
+        return cleared;
     }
 
     /** Called by the optional player through its narrow reflection bridge. */

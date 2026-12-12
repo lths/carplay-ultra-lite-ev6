@@ -6,6 +6,7 @@ final class CallPopupPolicy {
     private static final String INCOMING_ACTION = "android.bluetooth.intent.action.INCOMING_CALL";
     private static final String CALL_SCREEN = "com.android.phone.InCallScreen";
     private static final int ACTIVE = 2, INCOMING = 4, WAITING = 5; // MobisBTCallInfo
+    private static final int CONTROLLER = 1; // DiPO resource owner on CVEV USA 260507
 
     enum Decision { SHOW_KIA, KEEP_CARPLAY, CALL_ENDED }
 
@@ -21,6 +22,10 @@ final class CallPopupPolicy {
         return expected != null && !expected.isEmpty() && expected.equalsIgnoreCase(actual);
     }
 
+    static boolean carPlayOwnsCall(int owner) {
+        return owner == CONTROLLER;
+    }
+
     static boolean canWait(boolean carPlayVisible, boolean connected, String carPlayPhone, String handsFreePhone,
                            int handsFreeCall, boolean bluetoothAudioOff) {
         return carPlayVisible && connected && samePhone(carPlayPhone, handsFreePhone) && bluetoothAudioOff
@@ -34,7 +39,7 @@ final class CallPopupPolicy {
         if (handsFreePhone != null && !samePhone(originalPhone, handsFreePhone)) return Decision.CALL_ENDED;
         if (enabled && carPlayVisible && connected && bluetoothAudioOff && handsFreeCall != null
                 && (handsFreeCall == ACTIVE || handsFreeCall == INCOMING || handsFreeCall == WAITING)
-                && samePhone(originalPhone, handsFreePhone) && samePhone(originalPhone, carPlayPhone) && carPlayCall > 0)
+                && samePhone(originalPhone, handsFreePhone) && samePhone(originalPhone, carPlayPhone) && carPlayOwnsCall(carPlayCall))
             return Decision.KEEP_CARPLAY;
         return Decision.SHOW_KIA;
     }

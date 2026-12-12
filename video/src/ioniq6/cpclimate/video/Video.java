@@ -61,6 +61,8 @@ public final class Video {
     static Controls controls;
     static Object itemUuid;
     static long streamId = -1;
+    private static volatile long activeSession;
+    private static long playerSession; // main looper only
     static boolean shown;
     static String currentUrl;
     /** where the phone's sound is: the picture follows it (Sync) */
@@ -184,12 +186,32 @@ public final class Video {
         }
     }
 
+    /** Invalidate pending work immediately. Release the old player on its own looper
+     * before processing any requests from the new session. */
+    public static void onSession(final long next) {
+        activeSession = next;
+        main.post(() -> {
+            if (next == 0) {
+                playerSession = 0;
+                streamId = -1;
+                stop("CarPlay session ended");
+            } else {
+                playerSession = next;
+            }
+        });
+    }
+
+    private static boolean current(long owner) {
+        return owner != 0 && owner == activeSession && owner == playerSession;
+    }
+
     /** a playback message from the phone (insertPlayQueueItem, setRate, seek, playbackInfo, ...) */
-    public static void onMessage(final long sid, final Map<?, ?> m) {
+    public static void onMessage(final long owner, final long sid, final Map<?, ?> m) {
         if (main == null) return;
         main.post(new Runnable() {
             @Override
             public void run() {
+                if (!current(owner)) return;
                 try {
                     if (!parkAllowed()) {
                         streamId = sid;
@@ -207,11 +229,12 @@ public final class Video {
     }
 
     /** the phone asked the car to show the video (requestUI videoplayback:) */
-    public static void onShowRequested() {
+    public static void onShowRequested(final long owner) {
         if (main == null) return;
         main.post(new Runnable() {
             @Override
             public void run() {
+                if (!current(owner)) return;
                 if (!parkAllowed()) { onParkLost("Park not confirmed"); return; }
                 show();
             }
@@ -225,12 +248,14 @@ public final class Video {
     /** Called on gear/session loss as well as by the main-loop stale-feedback watchdog. */
     public static void onParkLost(final String reason) {
         if (main == null) return;
+        final long owner = activeSession;
         main.post(new Runnable() {
             @Override public void run() {
+                if (!current(owner)) return;
                 if (player == null && !shown && currentUrl == null && !retrying) return;
                 tellPhonePaused(reason);
                 stop(reason);
-                callCore("ioniq6.cpclimate.VideoUi", "engineClosed", new Class<?>[0]);
+                callCore("ioniq6.cpclimate.VideoUi", "engineClosed", new Class<?>[]{long.class}, owner);
             }
         });
     }
@@ -1228,7 +1253,8 @@ public final class Video {
         if (window != null) window.setVisibility(View.GONE);
         shown = false;
         log("video: hidden (" + why + ")");
-        callCore("ioniq6.cpclimate.VideoUi", "engineClosed", new Class<?>[0]);
+        if (current(playerSession))
+            callCore("ioniq6.cpclimate.VideoUi", "engineClosed", new Class<?>[]{long.class}, playerSession);
     }
 
     static void stop(String why) {
@@ -1306,8 +1332,9 @@ public final class Video {
     // ---- back to the core ----
 
     static void send(Map<String, Object> m) {
-        if (m == null || streamId < 0) return;
-        callCore("ioniq6.cpclimate.VideoMessages", "engineSend", new Class<?>[] { long.class, Map.class }, streamId, m);
+        if (m == null || streamId < 0 || !current(playerSession)) return;
+        callCore("ioniq6.cpclimate.VideoMessages", "engineSend", new Class<?>[] { long.class, long.class, Map.class },
+                playerSession, streamId, m);
     }
 
     static void log(String s) {

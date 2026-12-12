@@ -95,7 +95,9 @@ def main():
             run("Vehicle page", ["java", "-cp", runtime, "ioniq6.cpclimate.VehiclePageTest"])
             run("Audio and notices", ["java", "-cp", runtime, "ioniq6.cpclimate.AudioNoticeTest"])
             run("OEM charging adapter and parked charge port", ["java", "-cp", runtime, "ioniq6.cpclimate.ChargingReaderTest"])
-            run("Video command protocol and privacy", ["java", "-cp", runtime, "ioniq6.cpclimate.VideoMessagesTest"])
+            video_files = work / "video-session"
+            video_files.mkdir()
+            run("Video commands, privacy and session cleanup", ["java", "-cp", runtime, "ioniq6.cpclimate.VideoMessagesTest", video_files])
             generated = subprocess.run(["java", "-cp", runtime, "ioniq6.cpclimate.MkVspi", "EV6"],
                     cwd=ROOT, capture_output=True, check=True, timeout=60)
             blob = (ROOT / "data/vspi.bplist").read_bytes()

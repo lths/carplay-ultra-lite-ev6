@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""Run imported video synchronization and local TLS/HTTP tests without Android or external test servers."""
+"""Run local video tests. Use --player to exercise the player with Android stubs and a fake main loop."""
+import argparse
 import os
 import subprocess
 import tempfile
@@ -9,6 +10,9 @@ from test import ROOT, run
 
 
 def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--player", action="store_true", help="also use the build's pinned Android platform stubs")
+    args = parser.parse_args()
     subprocess.run(["sh", str(ROOT / "video/fetch-libs.sh")], cwd=ROOT, check=True)
     libraries = sorted((ROOT / ".cache/video/libs").glob("bc*.jar"))
     with tempfile.TemporaryDirectory(prefix="ev6-video-tests-") as temporary:
@@ -25,6 +29,17 @@ def main():
         run("Video clock synchronization", ["java", "-cp", runtime, "ioniq6.cpclimate.video.SyncTest"])
         run("Local TLS 1.3 phone proxy", ["java", "-cp", runtime, "PhoneProxyTest"])
         run("Video privacy, trust roots and local HTTP ranges", ["java", "-cp", runtime, "ioniq6.cpclimate.video.VideoHostTest"])
+        if args.player:
+            from prepare_video_platform import prepare
+            classes = work / "player"
+            classes.mkdir()
+            # Use the packaged Video source instead of the logger stub from the networking tests.
+            cp = os.pathsep.join(map(str, [prepare(), *sorted((ROOT / ".cache/video/libs").glob("*.jar"))]))
+            run("Compile player session fixture", ["javac", "--release", "8", "-cp", cp, "-d", classes,
+                    *sorted(src.glob("*.java")), ROOT / "video/tests/android/os/Handler.java",
+                    ROOT / "video/tests/ioniq6/cpclimate/video/VideoSessionTest.java"])
+            run("Player session replacement", ["java", "-cp", str(classes) + os.pathsep + cp,
+                    "ioniq6.cpclimate.video.VideoSessionTest"])
 
 
 if __name__ == "__main__":

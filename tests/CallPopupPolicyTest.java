@@ -24,6 +24,12 @@ public final class CallPopupPolicyTest {
         check("CarPlay must be connected", !CallPopupPolicy.canWait(true, false, IPHONE, IPHONE, 4, true));
         check("empty phone identities cannot match", !CallPopupPolicy.canWait(true, true, "", "", 4, true));
         check("confirmed call stays on CarPlay", result(true, true, true, IPHONE, IPHONE.toLowerCase(java.util.Locale.ROOT), 4, 1, true) == KEEP_CARPLAY);
+        check("only the DiPO controller confirms an immediate takeover", CallPopupPolicy.carPlayOwnsCall(1));
+        for (int owner : new int[]{-1, 0, 2, 99, Integer.MAX_VALUE}) {
+            check("no immediate suppression for owner " + owner, !CallPopupPolicy.carPlayOwnsCall(owner));
+            check("Kia fallback after waiting for owner " + owner,
+                    result(true, true, true, IPHONE, IPHONE, 4, owner, true) == SHOW_KIA);
+        }
         check("call answered during grace period stays on CarPlay", result(true, true, true, IPHONE, IPHONE, 2, 1, true) == KEEP_CARPLAY);
         check("timeout with no CarPlay confirmation uses Kia", result(true, true, true, IPHONE, IPHONE, 4, 0, true) == SHOW_KIA);
         check("unknown CarPlay state uses Kia", result(true, true, true, IPHONE, IPHONE, 4, -1, true) == SHOW_KIA);

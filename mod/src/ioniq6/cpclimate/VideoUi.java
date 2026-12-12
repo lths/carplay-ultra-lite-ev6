@@ -43,12 +43,18 @@ final class VideoUi {
                 return;
             }
             @SuppressWarnings("unchecked")
-            ListenerList list = new ListenerList(iface, cl, (ArrayList<Object>) now);
+            ListenerList list = new ListenerList(service, iface, cl, (ArrayList<Object>) now);
             f.set(service, list);
             log("video: " + list.size() + " DiPO listener(s) wrapped (requestUI " + URL + " kept from DiPO)");
         } catch (Throwable t) {
             log("video: listeners not wrapped: " + t);
         }
+    }
+
+    static synchronized void detach(Object service) {
+        if (carPlay != service) return;
+        carPlay = null;
+        borrowedAt = 0;
     }
 
     static boolean isOurs(Object l) {
@@ -69,8 +75,10 @@ final class VideoUi {
         private static final long serialVersionUID = 1L;
         final Class<?> iface;
         final ClassLoader cl;
+        final Object service;
 
-        ListenerList(Class<?> iface, ClassLoader cl, ArrayList<Object> from) {
+        ListenerList(Object service, Class<?> iface, ClassLoader cl, ArrayList<Object> from) {
+            this.service = service;
             this.iface = iface;
             this.cl = cl;
             for (Object l : from) add(l);
@@ -78,7 +86,7 @@ final class VideoUi {
 
         Object wrap(Object l) {
             return l == null || isOurs(l) || !iface.isInstance(l) ? l
-                    : Proxy.newProxyInstance(cl, new Class<?>[] { iface }, new Handler(l));
+                    : Proxy.newProxyInstance(cl, new Class<?>[] { iface }, new Handler(service, l));
         }
 
         @Override
@@ -125,16 +133,18 @@ final class VideoUi {
     }
 
     static final class Handler implements InvocationHandler {
+        final Object service;
         final Object dipo;
 
-        Handler(Object dipo) {
+        Handler(Object service, Object dipo) {
+            this.service = service;
             this.dipo = dipo;
         }
 
         @Override
         public Object invoke(Object proxy, Method m, Object[] args) throws Throwable {
             if (enabled && "onRequestUI".equals(m.getName()) && args != null && args.length == 1 && URL.equals(args[0])) {
-                onVideoRequested();
+                if (service == carPlay) onVideoRequested(service);
                 return null;
             }
             if ("equals".equals(m.getName()) && args != null && args.length == 1 && args[0] == proxy) return Boolean.TRUE;
@@ -147,21 +157,22 @@ final class VideoUi {
     }
 
     /** the video engine closed its window (its back button): CarPlay gets the screen back */
-    static void engineClosed() {
+    static void engineClosed(long owner) {
         Object service = carPlay;
+        if (owner == 0 || owner != VideoMessages.session) return;
         if (service != null && borrowedAt != 0) unborrow(service, "video closed");
     }
 
     /** the phone wants to show a video: borrow the screen for it, as LIVI does; the engine shows it, else back after RETURN_MS */
-    static void onVideoRequested() {
+    static void onVideoRequested(Object service) {
+        final long owner = VideoMessages.session;
+        if (owner == 0 || service != carPlay) return;
         if (!ParkedVideo.allowed()) {
             log("VIDEO playback withheld: fresh Park feedback and an active CarPlay session are required");
             VideoMessages.stopEngine("Park not confirmed");
             return;
         }
         log("video: the phone asked for " + URL + " (kept from DiPO); borrowing the screen for " + BORROW_ID);
-        final Object service = carPlay;
-        if (service == null) return;
         try {
             ClassLoader cl = service.getClass().getClassLoader();
             Object priority = enumValue(cl, "CarPlayTransferPriority", "UserInitiated");
@@ -170,10 +181,13 @@ final class VideoUi {
                     priority.getClass(), constraint.getClass(), String.class);
             borrow.invoke(service, priority, constraint, BORROW_ID);
             final long at = System.currentTimeMillis();
-            borrowedAt = at;
+            synchronized (VideoUi.class) {
+                if (owner != VideoMessages.session || service != carPlay) return;
+                borrowedAt = at;
+            }
             Method show = VideoMessages.engineShow;
             if (show != null) {
-                show.invoke(null);
+                show.invoke(null, owner);
                 log("video: screen borrowed; the video engine shows it");
                 return;
             }
@@ -185,7 +199,7 @@ final class VideoUi {
                         Thread.sleep(RETURN_MS);
                     } catch (InterruptedException ignored) {
                     }
-                    if (borrowedAt == at) unborrow(service, "stage 1 timer");
+                    if (owner == VideoMessages.session && borrowedAt == at) unborrow(service, "stage 1 timer");
                 }
             };
             back.setDaemon(true);
@@ -198,7 +212,7 @@ final class VideoUi {
     static void unborrow(Object service, String why) {
         try {
             service.getClass().getMethod("changeModeUnborrowScreen", String.class).invoke(service, BORROW_ID);
-            borrowedAt = 0;
+            if (service == carPlay) borrowedAt = 0;
             log("video: screen given back to CarPlay (" + why + ")");
         } catch (Throwable t) {
             log("video: unborrow failed: " + (t instanceof InvocationTargetException ? t.getCause() : t));
