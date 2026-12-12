@@ -1,7 +1,10 @@
 package ioniq6.cpclimate;
 
 import java.io.File;
+import java.util.Collections;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.FutureTask;
+import java.util.concurrent.TimeUnit;
 
 /**
  * Host test: the iPhone opens both vehicle state lanes within milliseconds; both must answer from
@@ -77,7 +80,55 @@ public class SessionPairTest {
                 && !ProjectionFeedback.current(lease, 4999L);
         System.out.println((expires ? "ok   " : "FAIL ") + "stale or invalid live-panel feedback preserves the stock UI");
         if (!expires) fails++;
+        reconnectDuringWrite(dir, quiet, false);
+        reconnectDuringWrite(dir, quiet, true);
         System.out.println(fails == 0 ? "ALL OK" : "FAILED");
         System.exit(fails == 0 ? 0 : 1);
+    }
+
+    private static void reconnectDuringWrite(File dir, VsChannel.Log quiet, boolean toggle) throws Exception {
+        VehiclePage previous = VehicleState.page;
+        VehiclePage page = new VehiclePage().button("car", "open", "Open", "car")
+                .toggle("car", "lights", "Lights", "lightbulb", false);
+        VehicleState.page = page;
+        try {
+            VehicleState[] state = new VehicleState[1];
+            VsChannel[] lanes = new VsChannel[2];
+            lanes[0] = new VsChannel(0, dir, quiet, state, lanes);
+            VehicleState old = lanes[0].startSession();
+            old.startedAt -= VsChannel.SESSION_PAIRING_MS + 1;
+            CountDownLatch inCallback = new CountDownLatch(1);
+            page.listener = new VehiclePage.Listener() {
+                private void checkOwner(VehicleState owner) {
+                    inCallback.countDown();
+                    if (VsChannel.owns(state, owner)) throw new AssertionError("stale action accepted");
+                }
+                public void pressed(VehicleState owner, String id) { checkOwner(owner); }
+                public void switched(VehicleState owner, String id, boolean on) { checkOwner(owner); }
+            };
+            long iid = page.item(toggle ? "lights" : "open").valueIid();
+            Object value = toggle ? Boolean.TRUE : Long.valueOf(VehiclePage.PERFORM);
+            FutureTask<Object> write = new FutureTask<>(() ->
+                    page.phoneWrote(old, Collections.singletonMap(iid, value)).get(iid));
+            FutureTask<VehicleState> reconnect = new FutureTask<>(() -> {
+                // Hold the session lock until the old callback needs it, then install the new page.
+                synchronized (state) {
+                    Thread writer = new Thread(write, "old page write");
+                    writer.setDaemon(true);
+                    writer.start();
+                    if (!inCallback.await(2, TimeUnit.SECONDS)) throw new AssertionError("missing callback");
+                    return lanes[0].startSession();
+                }
+            });
+            Thread reader = new Thread(reconnect, "reconnect");
+            reader.setDaemon(true);
+            reader.start();
+            if (reconnect.get(5, TimeUnit.SECONDS) == old) throw new AssertionError("session was reused");
+            Object reply = write.get(2, TimeUnit.SECONDS);
+            if (!toggle && !Long.valueOf(VehiclePage.READY).equals(reply)) throw new AssertionError("button not reset");
+            System.out.println("ok   reconnect during " + (toggle ? "switch" : "button") + " callback rejects stale action");
+        } finally {
+            VehicleState.page = previous;
+        }
     }
 }

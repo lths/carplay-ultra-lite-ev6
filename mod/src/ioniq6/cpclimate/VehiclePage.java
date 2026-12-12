@@ -310,21 +310,30 @@ final class VehiclePage {
      * What the phone wrote on the page: tells the listener, and returns what the car sets in answer (a pressed
      * button goes back to Ready).
      */
-    synchronized Map<Long, Object> phoneWrote(VehicleState owner, Map<Long, Object> written) {
+    Map<Long, Object> phoneWrote(VehicleState owner, Map<Long, Object> written) {
         Map<Long, Object> back = new LinkedHashMap<Long, Object>();
-        Listener l = listener;
-        for (Map.Entry<Long, Object> e : written.entrySet()) {
-            Item it = byValueIid(e.getKey());
-            if (it == null) continue;
-            if (it.kind == SWITCH && e.getValue() instanceof Boolean) {
-                current.put(it.id, e.getValue());
-                if (l != null) l.switched(owner, it.id, (Boolean) e.getValue());
-            } else if (it.kind == BUTTON) {
-                Long action = OpackCodec.asLong(e.getValue());
-                if (action != null && action == PERFORM && l != null) l.pressed(owner, it.id);
-                back.put(it.valueIid(), READY);
+        if (written.isEmpty()) return back;
+        List<Runnable> callbacks = new ArrayList<>();
+        synchronized (this) {
+            Listener l = listener;
+            for (Map.Entry<Long, Object> e : written.entrySet()) {
+                Item it = byValueIid(e.getKey());
+                if (it == null) continue;
+                if (it.kind == SWITCH && e.getValue() instanceof Boolean) {
+                    boolean on = (Boolean) e.getValue();
+                    current.put(it.id, on);
+                    if (l != null) callbacks.add(() -> l.switched(owner, it.id, on));
+                } else if (it.kind == BUTTON) {
+                    Long action = OpackCodec.asLong(e.getValue());
+                    if (action != null && action == PERFORM && l != null)
+                        callbacks.add(() -> l.pressed(owner, it.id));
+                    back.put(it.valueIid(), READY);
+                }
             }
         }
+        // Reconnect holds the session lock while installing this page. Listeners need that
+        // lock to check the owner, so dispatch in write order only after releasing the page.
+        for (Runnable callback : callbacks) callback.run();
         return back;
     }
 
