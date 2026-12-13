@@ -30,6 +30,10 @@ esac
         "[cp-climate] VS1 transport ended reason=peer_closed messages=5 durationMs=87",
         "[cp-climate] AUDIO volume withheld: current feedback unavailable",
         "[cp-climate] CALLUI kept incoming call on CarPlay",
+        "address-placeholder [cp-climate] HEALTH session=7 decoderErrors=1 timeouts=3 keyframes=2 failed=0 readErrors=0 soc=true charge=IDLE energy=false",
+        "[cp-climate] HEALTH session=7 decoderErrors=1 timeouts=3 keyframes=2 failed=0 caller-placeholder",
+        "[cp-climate] HEALTH session=7 decoderErrors=1 timeouts=3 keyframes=2 failed=0",
+        "[other-mod] HEALTH route-placeholder",
         "[other-mod] CAR unrelated-placeholder",
         "[cp-climate] CAR seat feedback BCM 2/2, USM -1/-1, options 6/6",
         "[cp-climate] VS phone set recirculationOn to false",
@@ -46,6 +50,11 @@ esac
         subprocess.run(["sh", str(ROOT / "mod/svc/export-log.sh")], env=env, check=True, timeout=10)
 
     export()
+    health = (usb / "ev6-health.txt").read_text()
+    assert health.splitlines() == [
+        "session=7 decoderErrors=1 timeouts=3 keyframes=2 failed=0 readErrors=0 soc=true charge=IDLE energy=false",
+        "session=7 decoderErrors=1 timeouts=3 keyframes=2 failed=0",
+    ]
     output = (usb / "ev6-carplay.log").read_text()
     assert "BCM 2/2" in output and "recirculationOn to false" in output and "setFrontClimateControl[11, 0]" in output
     assert "VIDEO" in output and "VEH soc" in output
@@ -56,5 +65,6 @@ esac
     assert "secret-placeholder" not in output and "unrelated-placeholder" not in output and "address-placeholder" not in output
     inputs.write_text("unrelated log lines only\n")
     export()
+    assert (usb / "ev6-health.txt").read_text() == health
     assert (usb / "ev6-carplay.log").read_text() == output, "retain useful diagnostics when the current snapshot has none"
     print("ok   USB export handles spaces, filters handshakes/unrelated logs, and retains the last useful snapshot")

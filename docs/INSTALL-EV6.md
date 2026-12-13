@@ -1,7 +1,8 @@
-# EV6 ev6.16 update and test
+# EV6 ev6.17 update and test
 
-For the owner's existing installation, use **cp-climate-1.3.3-ev6.16-usb.zip**.
-This update tightens incoming-call ownership checks and fixes reconnect handling for Vehicle controls and parked video.
+For the owner's existing installation, use **cp-climate-1.3.3-ev6.17-usb.zip**.
+This test build adds EV6 energy and trip pages, a climate strip, receiver recovery and call handover tracking.
+The new readings and controls still need a parked test on the target firmware.
 Open **EV6 Dashboard** from
 **CarPlay → Vehicle → Head unit** or Kia's app menu.
 The dashboard's **Now Playing** card provides **Previous**, **Play**, **Pause** and **Next**.
@@ -21,14 +22,14 @@ The optional migration to EV Routing 0.5.2 and the shared theme is described in 
 
 1. Confirm HMG-API is **1.1.0-rc.1 or later**. The new video observer hooks require that version.
 2. Unzip the update USB ZIP. Copy **HMGAPI** and **CarPlayUltraLite-Logs** to the USB stick root.
-3. In HMG-API, select **Check USB updates**, install **CarPlay Ultra-Lite 1.3.3-ev6.16**, apply and restart the unit.
+3. In HMG-API, select **Check USB updates**, install **CarPlay Ultra-Lite 1.3.3-ev6.17**, apply and restart the unit.
    Keep the working official wireless mod and the existing theme-enabled routing mod enabled.
 4. Keep **CarPlay Ultra** on in this mod and the matching **CarPlay theme** on in the routing mod.
 5. Reconnect CarPlay. Remove the installation USB stick while establishing wireless CarPlay.
    If CarPlay still shows or opens Apple's **Radio** app, or the Climate controls remain absent, forget the car
    on both the head unit and the iPhone (**Settings → General → CarPlay**, plus Bluetooth), then pair again to
    refresh the cached vehicle description.
-6. Check for **1.3.3-ev6.16** under CarPlay's **Vehicle → Head unit** section.
+6. Check for **1.3.3-ev6.17** under CarPlay's **Vehicle → Head unit** section.
 
 ## Incoming calls
 
@@ -36,10 +37,56 @@ The optional migration to EV Routing 0.5.2 and the shared theme is described in 
    appears in CarPlay, then answer or decline it there. For an answered call, confirm both sides can hear.
 2. Disconnect wireless CarPlay with Bluetooth still connected and receive another test call. Confirm Kia's
    call screen opens and the call can be answered there.
-3. If Kia still takes over during an active wireless CarPlay connection, collect the USB log just after the test.
+3. While parked on a test call, disconnect wireless projection with Bluetooth still connected. If Kia takes over
+   the call, check that its controls become available. The filter checks for the same hands-free phone on two
+   consecutive polls. It can restore Kia over DiPO or over the stock launcher after disconnection. Opening a
+   different app or the factory camera takes priority.
+4. If Kia still takes over during an active wireless CarPlay connection, collect the USB log just after the test.
    `CALLUI` lines record the decision without caller numbers or Bluetooth addresses. The setting is under
    **HMG-API → Mods → CarPlay Ultra-Lite → Settings** and takes effect after restarting the head unit.
    Only DiPO controller value `1` confirms CarPlay ownership. This filter leaves audio routing unchanged.
+
+## Energy, trip and history
+
+- **Settings** changes the start page, distance units, battery temperature scale, climate strip and seat shortcuts.
+  The fan opens Kia Climate. Seat and wheel buttons open level selectors. Cabin setpoints follow the car.
+- **Energy** shows available readings. Check the AC and DC targets against Kia before relying on them.
+  The beta display accepts named generation-2 values from 50 to 100 in steps of ten. EVSE ready describes
+  the on-board charger's equipment signal. A connected cable, active charging and a warm pack are separate facts.
+  Compare minimum cell temperature and conditioning with the car. Unknown values appear as dashes.
+  The chart keeps the last verified kW sample for each whole SOC in the latest observed charge.
+- **Trip** uses the odometer and a matching 58, 77.4 or 84 kWh battery profile. Estimated net energy requires
+  a drop of at least half a percentage point. Efficiency starts after one kilometer. The propulsion estimate
+  subtracts sampled cabin, pack and accessory consumption from net use. It includes losses and regeneration.
+  Coarse SOC and short trips can produce large errors. Keep using Kia's readings for driving decisions.
+- In Park, open **Settings → Enter remaining trip distance**. The estimate reduces the entered distance by
+  odometer progress and applies the ratio of remaining distance to the car's current range to SOC.
+  This assumes constant consumption. The entry stays in memory for up to a day and uses no Apple Maps data.
+- **Vehicle** shows the last available door, lock, hood and trunk feedback. Compare each position with the car
+  while parked. Kia remains the source for tire pressures and maximum cell temperature. The 12V alert requires
+  two readings at or below 40% and rearms at 50%. These are software thresholds, independent of Kia warnings.
+- **History** shows observed segments only. Tap the list to page. The worker samples during projection or recent
+  dashboard activity. Idle periods, head-unit shutdown and gaps over 30 seconds split segments. Charging energy
+  integrates verified kW over time or estimates it from SOC gain and capacity. History distances use kilometers.
+  The 12V chart shows sample order, with up to one reading per minute of observation.
+  **Save EV6 energy history locally** defaults on. The private DiPO file holds up to 24 timestamped entries,
+  96 auxiliary samples and one charging curve. An abrupt shutdown can lose the latest minute.
+  Disable the setting and restart DiPO to clear the file and keep history in memory only.
+- **System** shows firmware, snapshot age, active data sources and error counters. With the USB log folder
+  present, **ev6-health.txt** contains only receiver and vehicle counters, availability flags and charge state.
+  The separate **ev6-carplay.log** includes more detail, including vehicle readings. Review it before sharing.
+
+## Display and navigation
+
+**CarPlay picture recovery** waits 400 ms after a receiver error. A reset, an existing key-frame request,
+a hidden CarPlay screen or parked video can cancel it. Requests are at least ten seconds apart and limited
+to three per rolling minute per session. A successful request cannot confirm that the display recovered.
+Disable the setting and restart to turn off automatic requests.
+
+Wireless 2.2.0 already offers **Turn-by-turn on the cluster and HUD** (`tbt`) and its optional car-format
+mode (`tbt_standard`). Use those controls in Wireless. Test with a supported route while parked.
+This ZIP leaves Wireless and routing unchanged. It provides no physical cluster video, replacement Apple
+vehicle theme, camera activation or front and side camera recording.
 
 ## Dashboard and split screen
 
@@ -126,8 +173,8 @@ at their last valid settings, without turning the system back on. Use Kia's scre
    Native Climate ventilation/wheel widgets remain separately switchable in the mod's settings.
 4. Recheck temperature, fan and SYNC, which worked in ev6.1. Check defrost separately; rear defrost requires READY.
 5. Reconnect twice and check that the CarPlay app grid appears on startup. Use Kia's own menu for FM radio.
-6. Observe whether the center image still freezes. The lower virtual-cluster frame rate is a test mitigation,
-   not a confirmed repair. Themes still do not replace the driver's instrument display.
+6. Observe whether the center image still freezes. Check the System page for timeouts and frame requests.
+   The virtual-cluster stream remains separate from the driver’s instrument display.
 
 ## Optional parked video
 

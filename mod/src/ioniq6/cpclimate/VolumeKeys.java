@@ -145,11 +145,13 @@ final class VolumeKeys {
     }
 
     /** true while DiPO's activity (CarPlay) is the one on screen */
-    static boolean carPlayInFront(Context context) {
+    static boolean carPlayInFront(Context context) { return DIPO.equals(foregroundPackage(context)); }
+
+    static String foregroundPackage(Context context) {
         ActivityManager am = (ActivityManager) context.getSystemService(Context.ACTIVITY_SERVICE);
         List<ActivityManager.RunningTaskInfo> tasks = am == null ? null : am.getRunningTasks(1);
         return tasks != null && !tasks.isEmpty() && tasks.get(0).topActivity != null
-                && DIPO.equals(tasks.get(0).topActivity.getPackageName());
+                ? tasks.get(0).topActivity.getPackageName() : null;
     }
 
     /** tells CarAudio (in DiPO) to read the levels now, so CarPlay's slider follows the key without waiting */

@@ -17,7 +17,7 @@ final class DashboardMediaLink {
     private static final String DASHBOARD = "ioniq6.cpclimate.dashboard";
     private static final int TIMEOUT_MS = 500;
 
-    static void start(Context context, DashboardMediaProtocol.Receiver receiver) {
+    static void start(Context context, DashboardMediaProtocol.Receiver receiver, SnapshotSource source) {
         Context application = context.getApplicationContext();
         final Context app = application == null ? context : application;
         Thread server = new Thread(() -> {
@@ -27,7 +27,7 @@ final class DashboardMediaLink {
                     while (!Thread.currentThread().isInterrupted()) {
                         LocalSocket connection = listener.accept();
                         try (LocalSocket socket = connection) {
-                            if (peer(app, socket, DASHBOARD)) answer(socket, receiver);
+                            if (peer(app, socket, DASHBOARD)) answer(socket, receiver, source);
                         } catch (IOException rejected) { /* Closed, incomplete or timed-out request. */ }
                     }
                 } finally {
@@ -52,14 +52,19 @@ final class DashboardMediaLink {
         }
     }
 
-    private static void answer(LocalSocket socket, DashboardMediaProtocol.Receiver receiver) throws IOException {
+    interface SnapshotSource { EvData read(); }
+
+    private static void answer(LocalSocket socket, DashboardMediaProtocol.Receiver receiver, SnapshotSource source) throws IOException {
         socket.setSoTimeout(TIMEOUT_MS);
         DataInputStream input = new DataInputStream(socket.getInputStream());
         if (input.readInt() != DashboardMediaProtocol.MAGIC) return;
         int code = input.readInt();
         long session = input.readLong();
         DataOutputStream output = new DataOutputStream(socket.getOutputStream());
-        if (code == DashboardMediaProtocol.STATUS && session == 0) {
+        if (code == EvData.REQUEST && session == 0) {
+            EvData data = source.read();
+            (data == null ? new EvData(-1) : data).write(output);
+        } else if (code == DashboardMediaProtocol.STATUS && session == 0) {
             receiver.status().write(output);
         } else {
             DashboardMediaProtocol.Action action = DashboardMediaProtocol.Action.fromCode(code);
@@ -83,6 +88,13 @@ final class DashboardMediaLink {
             try { socket.close(); } catch (IOException ignored) { }
             throw failure;
         }
+    }
+
+    static EvData snapshot(Context context) {
+        try (LocalSocket socket = request(context, EvData.REQUEST, 0)) {
+            EvData data = EvData.read(new DataInputStream(socket.getInputStream()));
+            return data.fresh(android.os.SystemClock.elapsedRealtime()) ? data : null;
+        } catch (IOException | RuntimeException unavailable) { return null; }
     }
 
     static DashboardMediaProtocol.State status(Context context) throws IOException {

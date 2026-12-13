@@ -32,6 +32,22 @@ final class CallPopupPolicy {
                 && (handsFreeCall == INCOMING || handsFreeCall == WAITING);
     }
 
+    /** After suppression, require two consecutive losses while the same HFP call is still live. */
+    static final class Watch {
+        private int losses;
+        Decision update(String original, String hfp, Integer call, boolean connected, String projected,
+                        int owner, boolean audioActive) {
+            if (!samePhone(original, hfp) || call == null || (call != ACTIVE && call != INCOMING && call != WAITING))
+                return Decision.CALL_ENDED;
+            if (connected && projected != null && !samePhone(original, projected)) return Decision.CALL_ENDED;
+            // A missing owner sample alone is insufficient to replace a visible call.
+            if (!connected || (audioActive && !carPlayOwnsCall(owner))) {
+                if (++losses >= 2) return Decision.SHOW_KIA;
+            } else losses = 0;
+            return Decision.KEEP_CARPLAY;
+        }
+    }
+
     static Decision decide(boolean enabled, boolean carPlayVisible, boolean connected,
                            String originalPhone, String handsFreePhone, String carPlayPhone,
                            Integer handsFreeCall, int carPlayCall, boolean bluetoothAudioOff) {

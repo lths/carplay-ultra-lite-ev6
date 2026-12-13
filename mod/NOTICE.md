@@ -25,3 +25,7 @@ EV6 ev6.12 uses the per-session command and feedback approach from Nyx-Asteria's
 https://github.com/Nyx-Asteria/carplay-ultra-k5
 The DiPO media widget broadcast and field names were cross-checked in ccnc-gen5w.
 https://github.com/JacobPantuso/ccnc-gen5w
+
+The ev6.17 energy estimates use the Gen 2 auxiliary load scales and battery profile matching approach
+documented in the GPL-3.0-or-later EGMP CarPlay EV Routing 0.5.2 source, VehicleSource.java.
+The EV6 worker resolves selectors by name and keeps its own local observation history.

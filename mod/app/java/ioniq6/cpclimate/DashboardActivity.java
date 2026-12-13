@@ -7,6 +7,9 @@ import android.content.ComponentName;
 import android.content.Context;
 import android.content.Intent;
 import android.content.IntentFilter;
+import android.content.SharedPreferences;
+import android.widget.EditText;
+import android.text.InputType;
 import android.content.res.ColorStateList;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
@@ -64,11 +67,28 @@ public final class DashboardActivity extends Activity {
     };
     private final Runnable clearTrack = () -> displayTrack(null);
     private long chargeAt;
+    private SharedPreferences preferences;
+    private LinearLayout overview, strip;
+    private Button leftSeat, rightSeat, wheel, fan;
+    private final Button[] tabs = new Button[EvPanel.PAGES.length];
+    private EvPanel detail;
+    private int page;
+    private double destination = Double.NaN;
+    private long destinationStart = -1;
+    private final Runnable expire = () -> {
+        if (polling) {
+            charge = new ChargingData.Sample();
+            chargeAt = 0;
+            render(new DashboardVehicle.Snapshot());
+        }
+    };
 
     @Override protected void onCreate(Bundle savedState) {
         super.onCreate(savedState);
         getWindow().setFlags(WindowManager.LayoutParams.FLAG_FULLSCREEN, WindowManager.LayoutParams.FLAG_FULLSCREEN);
+        preferences = getSharedPreferences("dashboard", MODE_PRIVATE);
         createLayout();
+        page = Math.max(0, Math.min(tabs.length - 1, preferences.getInt("start", 0)));
         render(new DashboardVehicle.Snapshot());
     }
 
@@ -94,6 +114,7 @@ public final class DashboardActivity extends Activity {
         mediaWorker.getQueue().clear();
         ui.removeCallbacks(tick);
         ui.removeCallbacks(mediaTick);
+        ui.removeCallbacks(expire);
         ui.removeCallbacks(clearTrack);
         if (listening) {
             unregisterReceiver(nowPlaying);
@@ -176,16 +197,24 @@ public final class DashboardActivity extends Activity {
             worker.execute(() -> {
                 if (owner != generation) return;
                 DashboardVehicle.Snapshot next = new DashboardVehicle.Snapshot();
-                try { next = vehicle().read(includeCharge); }
+                try { next = vehicle().read(this, includeCharge); }
                 catch (RuntimeException unavailable) { /* Display unknown values if a service times out. */ }
                 final DashboardVehicle.Snapshot result = next;
                 ui.post(() -> {
                     if (owner != generation) return;
-                    if (includeCharge) {
-                        chargeAt = now;
+                    long elapsed = android.os.SystemClock.elapsedRealtime();
+                    if (elapsed - now >= EvData.MAX_AGE || (result.data.at >= 0 && !result.data.fresh(elapsed))) {
+                        expire.run();
+                        ui.postDelayed(tick, 1500);
+                        return;
+                    }
+                    if (includeCharge || result.charge != null) {
+                        chargeAt = result.data.at >= 0 ? result.data.at : now;
                         charge = result.charge == null ? new ChargingData.Sample() : result.charge;
                     }
                     render(result);
+                    ui.removeCallbacks(expire);
+                    ui.postDelayed(expire, Math.max(1, EvData.MAX_AGE - (elapsed - Math.min(now, chargeAt))));
                     ui.postDelayed(tick, 1500);
                 });
             });
@@ -233,10 +262,12 @@ public final class DashboardActivity extends Activity {
         mediaUp.setEnabled(values.canSetVolume && values.media >= 0 && values.media < DashboardVehicle.VOLUME_MAX);
         navDown.setEnabled(values.canSetVolume && values.navigation > 0);
         navUp.setEnabled(values.canSetVolume && values.navigation >= 0 && values.navigation < DashboardVehicle.VOLUME_MAX);
-        String soc = DashboardVehicle.percent(values.readings.get("hv.soc"));
+        String soc = values.soc();
         battery.setText(soc);
         batteryBar.setProgress(VehicleReading.NONE.equals(soc) ? 0 : Integer.parseInt(soc.substring(0, soc.length() - 1)));
-        range.setText(VehicleReading.NONE.equals(values.range) ? "Range —" : values.range + " range");
+        EvData data = values.data;
+        String distance = data.fields.containsKey("range") ? VehicleReading.distance(data.number("range"), miles()) : values.range;
+        range.setText(VehicleReading.NONE.equals(distance) ? "Range —" : distance + " range");
         String status = ChargingData.label(charge.state);
         if (charge.connector != null && charge.state != ChargingData.State.DISCONNECTED) status += " · " + charge.connector;
         if (charge.state == ChargingData.State.CHARGING) {
@@ -244,7 +275,21 @@ public final class DashboardActivity extends Activity {
             if (charge.minutes != null) status += " · " + ChargingData.duration(charge.minutes) + " left";
         }
         charging.setText(status);
-        conditioning.setText(DashboardVehicle.conditioningLabel(values.readings));
+        conditioning.setText(DashboardVehicle.conditioningLabel(values.readings)
+                + (data.fields.containsKey("low") ? "    ·    Low 12V battery   " + values.aux() : ""));
+        leftSeat.setText("Driver   " + values.driver + "   ·   " + seatLabel(values.readings.get("seat_state.driver"), false));
+        rightSeat.setText("Passenger   " + values.passenger + "   ·   " + seatLabel(values.readings.get("seat_state.passenger"), false));
+        String heat = values.readings.get("wheel_heat");
+        wheel.setText("Wheel   ·   " + ("1".equals(heat) ? "Heated" : "0".equals(heat) ? "Off" : "—"));
+        fan.setText("Fan   ·   " + (values.fan == 0 ? "Off" : level(values.fan)));
+        strip.setVisibility(preferences.getBoolean("strip", true) ? View.VISIBLE : View.GONE);
+        overview.setVisibility(page == 0 ? View.VISIBLE : View.GONE);
+        detail.setVisibility(page == 0 ? View.GONE : View.VISIBLE);
+        for (int i = 0; i < tabs.length; i++) tabs[i].setTextColor(page == i ? MINT : INK);
+        double remaining = destination - data.number("odo");
+        if (remaining < 0 || android.os.SystemClock.elapsedRealtime() - destinationStart > 86400000L)
+            destination = remaining = Double.NaN;
+        detail.show(page, values, charge, miles(), preferences.getBoolean("fahrenheit", false), remaining);
         conditioningButton.setEnabled(values.conditioningEnabled);
         portButton.setEnabled("1".equals(values.readings.get("gear.park")));
     }
@@ -290,7 +335,20 @@ public final class DashboardActivity extends Activity {
         scroll.addView(root);
         setContentView(scroll);
 
-        LinearLayout row = row();
+        LinearLayout pages = row();
+        pages.setGravity(Gravity.CENTER_VERTICAL);
+        root.addView(pages, matchWrap());
+        pages.addView(label("EV6   ", 20, MINT, true));
+        for (int i = 0; i < tabs.length; i++) {
+            final int index = i;
+            tabs[i] = shortcut(pages, EvPanel.PAGES[i], () -> { page = index; render(snapshot); }, false);
+        }
+        shortcut(pages, "Settings", this::settings, false);
+        pages.setPadding(0, 0, 0, dp(7));
+        detail = new EvPanel(this);
+        detail.setOnClickListener(view -> detail.advance());
+        root.addView(detail, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(252), 1));
+        LinearLayout row = overview = row();
         root.addView(row, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(252), 1));
 
         LinearLayout left = column();
@@ -349,12 +407,20 @@ public final class DashboardActivity extends Activity {
         transportButton(playerControls, DashboardMediaProtocol.Action.PAUSE, "Pause");
         transportButton(playerControls, DashboardMediaProtocol.Action.NEXT, "Next");
 
+        strip = row();
+        strip.setPadding(0, dp(7), 0, 0);
+        root.addView(strip, matchWrap());
+        leftSeat = shortcut(strip, "Driver", () -> frontSeat("driver"), false);
+        fan = shortcut(strip, "Fan", this::openClimate, false);
+        wheel = shortcut(strip, "Wheel", () -> choices("Steering wheel", new String[]{"Off", "On"},
+                i -> submit(() -> vehicle().command("wheel_heat", i == 0 ? "off" : "on"))), false);
+        rightSeat = shortcut(strip, "Passenger", () -> frontSeat("passenger"), false);
         LinearLayout shortcuts = row();
         LinearLayout.LayoutParams bar = matchWrap();
         bar.topMargin = dp(8);
         root.addView(shortcuts, bar);
         shortcut(shortcuts, "CarPlay", () -> open("com.daudio.app.dipo/.ui.DipoActivity"), true);
-        shortcut(shortcuts, "Climate", () -> open("com.hkmc.telematics.service.apps.climate/.activities.UIClimate"), false);
+        shortcut(shortcuts, "Climate", this::openClimate, false);
         shortcut(shortcuts, "Seats & wheel", () -> comfort(), false);
         conditioningButton = shortcut(shortcuts, "Condition battery", () -> conditioning(), false);
         portButton = shortcut(shortcuts, "Open charge port", () -> submit(() -> vehicle().command("charge_door", "open")), false);
@@ -404,6 +470,83 @@ public final class DashboardActivity extends Activity {
             navUp = up;
         }
         return temperature;
+    }
+
+    private void openClimate() {
+        open("com.hkmc.telematics.service.apps.climate/.activities.UIClimate");
+    }
+
+    private boolean miles() {
+        int preference = preferences.getInt("unit", 0);
+        return preference == 0 ? snapshot.data.integer("unit") == 1 : preference == 2;
+    }
+
+    private void frontSeat(String seat) {
+        int mode = preferences.getInt("seat", 0);
+        if (mode == 0) choices("Seat comfort", new String[]{"Heating", "Ventilation"}, i -> seatMode(seat, i));
+        else seatMode(seat, mode - 1);
+    }
+
+    private void seatMode(String seat, int mode) {
+        seatLevels(("driver".equals(seat) ? "Driver" : "Passenger") + (mode == 0 ? " heat" : " ventilation"),
+                mode == 0 ? "seat_heat" : "seat_vent", seat, new String[]{"Off", "Low", "Medium", "High"});
+    }
+
+    private void settings() {
+        String[] units = {"Vehicle", "Kilometers", "Miles"};
+        String[] seats = {"Ask", "Heating", "Ventilation"};
+        boolean show = preferences.getBoolean("strip", true);
+        boolean fahrenheit = preferences.getBoolean("fahrenheit", false);
+        choices("Dashboard settings", new String[]{
+                "Start page  ·  " + EvPanel.PAGES[preferences.getInt("start", 0)],
+                "Distance  ·  " + units[preferences.getInt("unit", 0)],
+                "Battery temperature  ·  " + (fahrenheit ? "°F" : "°C"),
+                "Climate strip  ·  " + (show ? "Shown" : "Hidden"),
+                "Seat shortcuts  ·  " + seats[preferences.getInt("seat", 0)],
+                "Enter remaining trip distance"}, i -> {
+            if (i == 0) choices("Start page", EvPanel.PAGES, index -> {
+                preferences.edit().putInt("start", index).apply();
+                page = index;
+                render(snapshot);
+            });
+            if (i == 1) choices("Distance", units, index -> {
+                preferences.edit().putInt("unit", index).apply();
+                render(snapshot);
+            });
+            if (i == 2) preferences.edit().putBoolean("fahrenheit", !fahrenheit).apply();
+            if (i == 3) preferences.edit().putBoolean("strip", !show).apply();
+            if (i == 4) choices("Seat shortcuts", seats, index -> preferences.edit().putInt("seat", index).apply());
+            if (i == 5) remainingDistance();
+            render(snapshot);
+        });
+    }
+
+    private boolean canEnterDistance() {
+        return "1".equals(snapshot.readings.get("gear.park")) && snapshot.data.fields.containsKey("odo")
+                && snapshot.data.fresh(android.os.SystemClock.elapsedRealtime());
+    }
+
+    private void remainingDistance() {
+        if (!canEnterDistance()) { message("Requires Park and a live odometer"); return; }
+        EditText input = new EditText(this);
+        input.setInputType(InputType.TYPE_CLASS_NUMBER | InputType.TYPE_NUMBER_FLAG_DECIMAL);
+        boolean useMiles = miles();
+        dialog = new AlertDialog.Builder(this).setTitle("Remaining distance in " + (useMiles ? "miles" : "kilometers"))
+                .setView(input).setNegativeButton("Cancel", null).setNeutralButton("Clear", (d, which) -> {
+                    destination = Double.NaN;
+                    render(snapshot);
+                }).setPositiveButton("Estimate", (d, which) -> {
+                    if (!canEnterDistance()) { message("Requires Park and a live odometer"); return; }
+                    double km = Double.NaN;
+                    try { km = Double.parseDouble(input.getText().toString().replace(',', '.')); }
+                    catch (NumberFormatException invalid) { /* Display the range hint below. */ }
+                    if (useMiles) km *= VehicleReading.KM_PER_MILE;
+                    if (!(km > 0 && km <= 5000)) { message("Enter a distance up to " + (useMiles ? "3106 mi" : "5000 km")); return; }
+                    destination = snapshot.data.number("odo") + km;
+                    destinationStart = android.os.SystemClock.elapsedRealtime();
+                    page = 2;
+                    render(snapshot);
+                }).show();
     }
 
     private void comfort() {

@@ -1,7 +1,7 @@
 # CarPlay Ultra-Lite for EV6
 
 Development port for a **2024 Kia EV6, Gen5W USA firmware 260507**. Current test version:
-**1.3.3-ev6.16**. Based on [SafariForest's CarPlay Ultra-Lite 1.3.3](https://github.com/SafariForest/carplay-ultra-lite-gen5w/releases/tag/v1.3.3-test).
+**1.3.3-ev6.17**. Based on [SafariForest's CarPlay Ultra-Lite 1.3.3](https://github.com/SafariForest/carplay-ultra-lite-gen5w/releases/tag/v1.3.3-test).
 Requires working wireless CarPlay, **HMG-API 1.1.0-rc.1 or later**, and the existing theme-enabled routing dependency.
 The owner uses iOS 27.2 and confirms **ventilation, wheel heat, range, odometer and battery percentage work**
 on ev6.2. The November 17 control trace also confirms passenger seat-heat OFF, wheel on/off, and low ventilation
@@ -10,6 +10,29 @@ see the [diagnostic finding and USB installation path](docs/PRECONDITIONING-DIAG
 
 This independently hosted repository retains upstream history and an `upstream` remote.
 [UPSTREAM.md](UPSTREAM.md) preserves the original documentation.
+
+## Changes in ev6.17
+
+This is a signed **test build** for CVEV USA 260507. The dashboard and receiver changes need a parked EV6 test.
+
+- Open **EV6 Dashboard** for Overview, Energy, Trip, Vehicle, History and System. Choose a start page,
+  units and front seat shortcuts in Settings. The optional climate strip shows both zones, fan and wheel heat.
+  The head unit draws the vehicle plan and charts. CarPlay keeps its own Maps, Now Playing and Climate surfaces.
+- **CarPlay → Vehicle** gains 12V charge, observed trip distance and efficiency, estimated charging energy
+  and experimental AC/DC targets. Existing rows retain their accessory identifiers.
+- A DiPO worker reads EV6 data every five seconds during projection or dashboard demand. A peer-checked local
+  socket serves snapshots to the dashboard and widget. Samples expire after 12 seconds or on a session change.
+  Direct reads remain available when the worker is unavailable. The System page reports current availability.
+- Local history covers observed activity. See [the measurement and privacy notes](docs/INSTALL-EV6.md#energy-trip-and-history)
+  for limits on estimates, storage, charging units and 12V alerts. No location or route is stored.
+- After suppression, the call filter follows the same hands-free phone through a wireless handover.
+  A sustained disconnect or Bluetooth audio takeover with lost projection ownership can restore Kia's UI.
+  The filter sends no audio-routing commands.
+- **CarPlay picture recovery** can ask the phone for a fresh frame on decoder errors or a screen timeout.
+  It skips hidden projection and parked video, cancels stale work and caps retries. Silent display freezes
+  without a receiver event remain unobservable. The USB health report contains counters and availability only.
+- The host suite includes a synthetic EV6 drive and charging session, corrupted storage, telemetry expiry,
+  repeated handovers and 500 reconnects. Run `python3 tools/test.py` without a car.
 
 ## Changes in ev6.16
 
@@ -208,7 +231,7 @@ No manufacturer binary is included; no other firmware recipe is imported.
 
 ## Install and test
 
-For the existing installation, use **`cp-climate-1.3.3-ev6.16-usb.zip`**.
+For the existing installation, use **`cp-climate-1.3.3-ev6.17-usb.zip`**.
 Keep the existing wireless and theme-enabled routing mods. See [installation and test steps](docs/INSTALL-EV6.md).
 The complete `carplay-ultra-lite-ev6-1.3.3-ev6.8-install-usb.zip` also carries the unchanged signed routing dependency
 and its source for an installation that needs it. The checker USB ZIP is optional for this car.
@@ -256,8 +279,8 @@ python3 tools/rebuild_segment.py --zig /path/to/zig
 python3 tools/test.py --android-jar /path/to/android.jar --sdk /path/to/hmgapi-sdk
 python3 tools/package.py mod --d8-jar /path/to/r8.jar --sdk /path/to/hmgapi-sdk --android-jar /path/to/android.jar --android-build-tools /path/to/build-tools/34.0.0
 python3 tools/package.py check --d8-jar /path/to/r8.jar --sdk /path/to/hmgapi-sdk --android-jar /path/to/android.jar
-python3 tools/bundle.py --upstream-bundle /path/to/carplay-ultra-lite-bundle-1.0.0.zip --mod-package out/mod/cp-climate-1.3.3-ev6.16.zip --sdk /path/to/hmgapi-sdk
-python3 tools/build_hmg_upgrade.py --assets /path/to/verified-stable-assets --mod-package out/mod/cp-climate-1.3.3-ev6.16.zip --sdk /path/to/hmgapi-sdk
+python3 tools/bundle.py --upstream-bundle /path/to/carplay-ultra-lite-bundle-1.0.0.zip --mod-package out/mod/cp-climate-1.3.3-ev6.17.zip --sdk /path/to/hmgapi-sdk
+python3 tools/build_hmg_upgrade.py --assets /path/to/verified-stable-assets --mod-package out/mod/cp-climate-1.3.3-ev6.17.zip --sdk /path/to/hmgapi-sdk
 ```
 
 `test.py` also uses Python `cryptography` for the independent encrypted transport test.

@@ -34,7 +34,7 @@
    "type": "toggle",
    "default": true,
    "title": "Keep incoming calls on the CarPlay screen",
-   "description": "Hides Kia's duplicate incoming-call screen when CarPlay confirms the call from the same iPhone. If CarPlay does not take the call, Kia's call screen opens. Restart after changing.",
+   "description": "Hides Kia's duplicate incoming-call screen when CarPlay confirms the call from the same iPhone. If CarPlay does not take the call, Kia opens. After a handover, Kia can resume the same phone’s call screen. Audio routing stays with the phone and Kia. Restart after changing.",
    "apply": "restart"
   },
   {
@@ -118,11 +118,27 @@
    "apply": "restart"
   },
   {
+   "key": "frame_recovery",
+   "type": "toggle",
+   "default": true,
+   "title": "CarPlay picture recovery",
+   "description": "Ask for a fresh frame after receiver timeouts or decoder errors while CarPlay is visible. Limited to three attempts per minute. Restart afterwards.",
+   "apply": "restart"
+  },
+  {
+   "key": "energy_history",
+   "type": "toggle",
+   "default": true,
+   "title": "Save EV6 energy history locally",
+   "description": "Keep up to 24 observed trips and charges, the latest charge curve and 96 auxiliary battery samples on this unit. Disable and restart DiPO to erase the file and use memory only.",
+   "apply": "restart"
+  },
+  {
    "key": "vehicle_notifications",
    "type": "toggle",
    "default": true,
    "title": "Vehicle notifications",
-   "description": "Show real low-battery, decoded charging-state and battery-conditioning events in Vehicle notification history. Repeated unchanged readings and reconnects do not repeat alerts. Restart afterwards.",
+   "description": "Show traction and 12V low-battery, decoded charging-state and battery-conditioning events in Vehicle notification history. Repeated unchanged readings and reconnects do not repeat alerts. Restart afterwards.",
    "apply": "restart"
   },
   {

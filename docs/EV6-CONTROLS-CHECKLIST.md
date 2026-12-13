@@ -48,7 +48,7 @@ and its [EV6 test record](https://github.com/Open-HMG/HMG-API/blob/main/docs/car
 | `seat_heat`, `seat_vent`, `wheel_heat` | Front seat heat/ventilation, rear two-step heat and steering-wheel heat. The menu shows the named seat and wheel readings. |
 | `conditioning` | Start/stop when enabled in mod settings. Ownership and HMG-API guards apply; the live indicator and controller state are displayed separately. |
 | `ambient_light` | Owner-authorized colour and brightness, with an explicit release and automatic yield when the owner changes Kia's light setting. |
-| Named reads | Traction SOC, 12V SOC, Park, conditioning, and seat and wheel states. HMG-API supplies cached or existing listener readings. |
+| Named reads | Traction SOC, 12V SOC, minimum cell temperature, Park, conditioning, and seat and wheel states. HMG-API supplies cached or existing listener readings. |
 | Stock media and vehicle interfaces | DiPO's Now Playing widget broadcast supplies title, artist and album art. The existing signature-checked OEM interfaces supply cabin setpoints, range, charging and the two CarPlay volume streams. |
 
 The reviewed catalogue also covers parking guide lines and startup notice dismissal. Those functions are outside

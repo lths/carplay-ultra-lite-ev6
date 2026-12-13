@@ -1,7 +1,7 @@
 {
   "id": "cp-climate",
   "name": "CarPlay Ultra-Lite",
-  "version": "1.3.3-ev6.16",
+  "version": "1.3.3-ev6.17",
   "hmgapi": ">=1.1.0-rc.1",
   "authors": [
     "cp-climate contributors"
@@ -89,7 +89,7 @@
     ]
   },
   "vehicle": {
-    "read": ["hv.soc", "battery12v.soc", "gear.park", "hv.conditioning_active", "conditioning.state",
+    "read": ["hv.soc", "hv.battery_temp_min", "battery12v.soc", "gear.park", "hv.conditioning_active", "conditioning.state",
       "seat_state.driver", "seat_state.passenger", "seat_state.rear_left", "seat_state.rear_right", "wheel_heat"],
     "commands": ["conditioning", "charge_door", "seat_heat", "seat_vent", "wheel_heat", "ambient_light"]
   },

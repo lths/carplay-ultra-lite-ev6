@@ -39,10 +39,10 @@ def main():
         classes = work / "classes"
         classes.mkdir()
         names = ["Bplist", "ChaChaPoly", "ClimateMap", "Opack", "OpackCodec", "OpackSummary", "VehiclePage", "VehicleReading", "VehicleDescription", "VehicleState", "VsChannel", "VsData", "CarApi", "CarPlayMedia", "DashboardMediaProtocol", "Conditioning", "ProcessIdentity", "VideoContext", "ParkedState", "VideoStreamSink", "ChargingData", "VehicleEvents", "FreshAirProfile", "IntakeProtocol", "IntakeTrainer", "SessionCommandQueue", "ProjectionFeedback"]
-        names.append("CallPopupPolicy")
+        names.extend(["CallPopupPolicy", "ProjectionHealth", "EnergyJournal", "EvData"])
         sources = [SRC / (name + ".java") for name in names]
         tests = ["ClimateMapTest", "SessionPairTest", "CompatibilityTest", "CarPlayMediaTest", "ConditioningTest", "DiagnosticsTest", "VideoContextTest", "VsChannelTest", "ForkImprovementsTest", "ParkedStateTest", "VideoStreamSinkTest", "EnergyAndIntakeTest", "IntakeLearningTest"]
-        tests.append("CallPopupPolicyTest")
+        tests.extend(["CallPopupPolicyTest", "Ev6SimulationTest"])
         sources += [ROOT / "tests" / (name + ".java") for name in tests]
         sources += [ROOT / "check/src/ioniq6/cpclimate/check/Main.java", ROOT / "tests/CheckReportTest.java"]
         run("Compile host Java and checker", ["javac", "--release", "8", "-d", classes, *sources])
@@ -52,6 +52,7 @@ def main():
         run("Stock intake handoff and cross-client learning", ["java", "-cp", classes, "ioniq6.cpclimate.IntakeLearningTest", work])
         run("CarPlay startup Home and manual media controls", ["java", "-cp", classes, "ioniq6.cpclimate.CarPlayMediaTest"])
         run("CarPlay call screen ownership and Bluetooth fallback", ["java", "-cp", classes, "ioniq6.cpclimate.CallPopupPolicyTest"])
+        run("Simulated EV6, energy history and reconnects", ["java", "-cp", classes, "ioniq6.cpclimate.Ev6SimulationTest", work])
         run("OPACK diagnostics and route privacy", ["java", "-cp", classes, "ioniq6.cpclimate.DiagnosticsTest"])
         run("Video event context", ["java", "-cp", classes, "ioniq6.cpclimate.VideoContextTest"])
         run("Front comfort and full description", ["java", "-cp", classes, "ioniq6.cpclimate.ForkImprovementsTest"])

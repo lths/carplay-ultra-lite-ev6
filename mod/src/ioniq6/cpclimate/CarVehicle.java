@@ -190,6 +190,11 @@ final class CarVehicle extends Thread implements VehiclePage.Listener {
                 { "trunk", "Trunk", "shippingbox" }, { "park_brake", "Parking brake", "parkingsign" },
                 { "speed", "Speed", "speedometer" } };
         for (String[] row : body) page.line(S_BODY, row[0], row[1], row[2]);
+        String[][] metrics = { { "aux_battery", "12V battery", "battery.100" }, { "trip", "Observed trip", "gauge" },
+                { "trip_eff", "Estimated efficiency", "bolt" }, { "targets", "AC / DC targets (beta)", "powerplug" },
+                { "charge_added", "Estimated energy added", "bolt" } };
+        for (int i = 0; i < metrics.length; i++)
+            page.line(i < 3 ? S_BODY : S_CHARGING, metrics[i][0], metrics[i][1], metrics[i][2]);
         if (rearHeat) RearSeatHeat.describe(page, S_COMFORT);
         page.pinSection(S_CAR, VehiclePage.BASE).pinSection(S_LIGHTS, VehiclePage.BASE + 16)
                 .pinSection(S_OPEN, VehiclePage.BASE + 32).pinSection(S_COMFORT, VehiclePage.BASE + 0x1000)
@@ -199,6 +204,7 @@ final class CarVehicle extends Thread implements VehiclePage.Listener {
         for (int i = 0; i < COMFORT_ROWS.length; i++) page.pinItem(COMFORT_ROWS[i], VehiclePage.BASE + 0x1100 + 16L * i);
         for (int i = 0; i < CHARGING_ROWS.length; i++) page.pinItem(CHARGING_ROWS[i], VehiclePage.BASE + 0x2100 + 16L * i);
         page.pinSection(S_BODY, VehiclePage.BASE + 0x3000);
+        for (int i = 0; i < metrics.length; i++) page.pinItem(metrics[i][0], VehiclePage.BASE + 0x3200 + 16L * i);
         for (int i = 0; i < body.length; i++) page.pinItem(body[i][0], VehiclePage.BASE + 0x3100 + 16L * i);
         return page;
     }
@@ -463,7 +469,8 @@ final class CarVehicle extends Thread implements VehiclePage.Listener {
     @Override
     public void run() {
         lookUp();
-        ChargingReader charging = new ChargingReader(out::log, ChargingReader.configuredPowerUnit, ChargingReader.configuredTimeUnit);
+        ChargingReader charging = null;
+        boolean auxWarned = false;
         startWorker();
         String last = null;
         while (true) {
@@ -473,22 +480,30 @@ final class CarVehicle extends Thread implements VehiclePage.Listener {
                 if (vs == null || !(lanes[0].isOpen() || lanes[1].isOpen())) continue;
                 long session = video.sessionId();
                 Map<String, Object> fresh = new LinkedHashMap<String, Object>();
-                int distanceUnit = intCall(USM, CarApi.USM, txUnit, -1);
-                boolean miles = distanceUnit > 0;
-                float soc = floatCall(txSoc);
-                int range = hscanInt(txRange, true);
-                float odometer = floatCall(txOdometer, true);
+                EvData ev = VehicleHub.snapshot(false);
+                int distanceUnit = ev == null ? intCall(USM, CarApi.USM, txUnit, -1) : ev.integer("unit");
+                boolean miles = distanceUnit == 1, unitKnown = miles || distanceUnit == 0;
+                float soc = ev == null ? floatCall(txSoc) : (float)ev.number("soc");
+                int range = !unitKnown ? -1 : ev == null ? hscanInt(txRange, true) : ev.integer("range");
+                float odometer = ev == null ? floatCall(txOdometer, true) : (float)ev.number("odo");
                 fresh.put("battery", VehiclePage.percent(soc));
-                fresh.put("range", txRange < 0 ? VehiclePage.NONE : VehiclePage.distance(range, miles));
-                // the cluster drops the odometer's tenths of a km before it converts: 17324.7 km showed as 10,764 mi
-                // (17324 km), not 10,765 (2026-11-10)
-                fresh.put("odometer", VehiclePage.distance(Math.floor(odometer), miles));
+                fresh.put("range", VehiclePage.distance(range, miles));
+                fresh.put("odometer", unitKnown ? VehiclePage.distance(Math.floor(odometer), miles) : VehiclePage.NONE);
+                EvData data = ev == null ? new EvData(-1) : ev;
+                fresh.put("aux_battery", data.percent("aux"));
+                fresh.put("trip", unitKnown ? VehiclePage.distance(data.number("tripKm"), miles) : VehiclePage.NONE);
+                double efficiency = data.number("eff");
+                fresh.put("trip_eff", !unitKnown || Double.isNaN(efficiency) ? VehiclePage.NONE :
+                        miles ? EvData.format("~%.1f mi/kWh", efficiency / VehicleReading.KM_PER_MILE)
+                                : EvData.format("~%.1f km/kWh", efficiency));
+                fresh.put("targets", data.percent("SLOW") + " / " + data.percent("QUICK"));
+                fresh.put("charge_added", data.quantity("added", "kWh"));
                 CarClimate climate = CarClimate.instance;
                 if (climate != null) fresh.putAll(climate.comfortValues());
                 int brake = intCall(ParkedVideo.SERVICE, ParkedVideo.IFACE, txParkingBrake, -1);
                 float speed = Float.NaN;
                 if (distanceUnit == 0 || distanceUnit == 1) {
-                    try { speed = floatCall(txSpeed, true); }
+                    try { speed = ev == null ? floatCall(txSpeed, true) : (float)ev.number("speed"); }
                     catch (Exception unavailable) { /* The reading stays unknown. */ }
                 }
                 bodyValues(fresh, climate == null ? null : climate.doorStates(), brake, speed, miles);
@@ -510,13 +525,21 @@ final class CarVehicle extends Thread implements VehiclePage.Listener {
                     precond = " | conditioning indicator " + indicator + " launchpad " + owned + " enabled "
                             + intCall(HEV, HEV_IFACE, txHevStatus, -1, 94) + " ready " + intCall(HEV, HEV_IFACE, txHevStatus, -1, 44);
                 } else fresh.put("precondition", false);
-                ChargingData.Sample energy = charging.sample();
+                if (ev == null && charging == null)
+                    charging = new ChargingReader(out::log, ChargingReader.configuredPowerUnit, ChargingReader.configuredTimeUnit);
+                ChargingData.Sample energy = ev == null ? charging.sample() : ev.charge;
                 fresh.putAll(ChargingData.values(energy, soc, range, miles, indicator));
                 fresh.put("charge_port_request", chargePort.status);
                 // A read started on the previous connection must not confirm a transition in the next one.
                 if (video.sessionId() != session || !VsChannel.owns(state, vs)) continue;
                 events.session(session);
                 List<VehicleEvents.Event> changes = events.update(android.os.SystemClock.elapsedRealtime(), soc, energy.state, indicator);
+                if (data.number("aux") >= 50) auxWarned = false;
+                if (!auxWarned && data.fields.containsKey("low") && data.number("aux") <= 40) {
+                    auxWarned = true;
+                    changes.add(new VehicleEvents.Event("12V battery low", "Reported charge " + data.percent("aux"),
+                            "battery.25", 1));
+                }
                 if (VehicleEvents.enabled && !changes.isEmpty()) {
                     for (VehicleEvents.Event event : changes) {
                         VehicleState.post(event.label, event.detail, event.symbol, event.severity);

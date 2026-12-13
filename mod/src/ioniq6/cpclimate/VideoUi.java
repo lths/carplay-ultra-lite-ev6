@@ -27,6 +27,7 @@ final class VideoUi {
     static volatile boolean enabled;
     static volatile Object carPlay;
     private static volatile long borrowedAt;
+    static boolean borrowed() { return borrowedAt != 0; }
 
     /** wraps the session's listeners (again after DiPO adds new ones); safe to call on every session start */
     static synchronized void install(Object service, ClassLoader cl) {

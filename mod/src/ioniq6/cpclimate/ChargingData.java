@@ -8,6 +8,7 @@ final class ChargingData {
     static final class Sample {
         State state = State.UNKNOWN;
         String connector;
+        Boolean evseReady; // OBC equipment signal, independent of cable state and pack temperature
         Double power, minutes;
         Number rawPower, rawTime, rawStatus, rawFinish, rawAvailablePower, rawAcPower;
         String powerSource = "none", timeSource = "none", statusSource = "none";
@@ -17,7 +18,7 @@ final class ChargingData {
         if (symbol == null) return State.UNKNOWN;
         String n = symbol.replaceAll("([a-z])([A-Z])", "$1_$2").toUpperCase(Locale.US).replace('-', '_').replace(' ', '_');
         if (Arrays.asList("CHARGING", "CHARGE_ON", "ACTIVE", "CHARGE_START", "CHARGING_START", "CHARGE_IN_PROGRESS", "IN_PROGRESS", "AC_CHARGING", "DC_CHARGING", "NORMAL_CHARGING", "QUICK_CHARGING", "CHARGING_NORMAL", "CHARGING_QUICK").contains(n)) return State.CHARGING;
-        if (Arrays.asList("NOT_CHARGING", "IDLE", "STOPPED", "PAUSED", "WAITING", "CHARGE_OFF").contains(n)) return State.IDLE;
+        if (Arrays.asList("NOT_CHARGING", "NONE_CHARGING", "IDLE", "STOPPED", "PAUSED", "WAITING", "CHARGE_OFF").contains(n)) return State.IDLE;
         if (Arrays.asList("DISCONNECTED", "NOT_CONNECTED", "UNPLUGGED").contains(n)) return State.DISCONNECTED;
         if (Arrays.asList("COMPLETE", "COMPLETED", "CHARGE_FINISH", "CHARGING_FINISHED", "CHARGE_COMPLETE", "CHARGING_COMPLETE", "CHARGE_DONE", "CHARGING_DONE", "FINISHED", "FINISH", "FULLY_CHARGED").contains(n)) return State.COMPLETE;
         if (Arrays.asList("FAULT", "ERROR", "CHARGING_ERROR").contains(n)) return State.FAULT;

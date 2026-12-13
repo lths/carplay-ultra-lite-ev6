@@ -7,6 +7,7 @@ public final class ChargingReaderTest {
     static int fails;
     static void check(String name, boolean ok) { if (!ok) fails++; System.out.println((ok ? "ok   " : "FAIL ") + name); }
     enum Status { CHARGING, NOT_CHARGING }
+    enum Equipment { READY, NOT_READY }
     enum OrdinalOnly { ZERO, ONE }
     public static final class Info {
         public Status getStatus() { return Status.CHARGING; }
@@ -23,6 +24,12 @@ public final class ChargingReaderTest {
         f.data.put("getChargingStatus", 1); f.data.put("getVCMS_EvsePwrDis", 72); f.data.put("getRemainChargingTime", 65);
         ChargingData.Sample s = ChargingReader.project(f, "unverified", "unverified");
         check("numeric status and undocumented units remain unknown", s.state == ChargingData.State.UNKNOWN && s.power == null && s.minutes == null);
+        f.data.put("getObcEvseRdyState", Equipment.READY);
+        s = ChargingReader.project(f, "unverified", "unverified");
+        check("equipment ready does not imply cable presence or active charging", Boolean.TRUE.equals(s.evseReady)
+                && s.connector == null && s.state == ChargingData.State.UNKNOWN);
+        f.data.put("getObcEvseRdyState", 1);
+        check("unmapped readiness stays unavailable", ChargingReader.project(f, "kw", "minutes").evseReady == null);
         f.data.put("getChargingInfo", new Info());
         s = ChargingReader.project(f, "tenths_kw", "minutes");
         check("actual typed charging enum and calibrated units are decoded", s.state == ChargingData.State.CHARGING && s.power == 7.2 && s.minutes == 65);

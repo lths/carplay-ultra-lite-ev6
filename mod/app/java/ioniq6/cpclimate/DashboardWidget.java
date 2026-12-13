@@ -26,13 +26,18 @@ public final class DashboardWidget extends AppWidgetProvider {
         final PendingResult pending = goAsync();
         new Thread(() -> {
             try {
+                DashboardVehicle.Snapshot snapshot = new DashboardVehicle.Snapshot();
+                EvData shared = DashboardMediaLink.snapshot(app);
+                boolean complete = shared != null && shared.fields.containsKey("soc") && shared.fields.containsKey("aux");
                 Map<String, String> readings;
-                try { readings = HmgApi.connect().timeout(2400).vehicle(DashboardVehicle.PANEL); }
+                try { readings = HmgApi.connect().timeout(2400).vehicle(complete ? new String[]{"hv.conditioning_active", "conditioning.state"} : DashboardVehicle.PANEL); }
                 catch (Exception unavailable) { readings = Collections.emptyMap(); }
+                snapshot.readings = readings;
+                if (shared != null && shared.fresh(android.os.SystemClock.elapsedRealtime())) snapshot.data = shared;
                 RemoteViews views = new RemoteViews(app.getPackageName(), R.layout.dashboard_widget);
-                views.setTextViewText(R.id.panel_battery, DashboardVehicle.percent(readings.get("hv.soc")));
+                views.setTextViewText(R.id.panel_battery, snapshot.soc());
                 views.setTextViewText(R.id.panel_detail,
-                        "12V " + DashboardVehicle.percent(readings.get("battery12v.soc")) + "\n"
+                        "12V " + snapshot.aux() + "\n"
                         + DashboardVehicle.conditioningLabel(readings));
                 views.setOnClickPendingIntent(R.id.panel_open, PendingIntent.getActivity(app, 0,
                         new Intent(app, DashboardActivity.class), PendingIntent.FLAG_UPDATE_CURRENT));

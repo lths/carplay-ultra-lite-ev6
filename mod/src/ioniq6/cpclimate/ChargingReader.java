@@ -20,7 +20,7 @@ final class ChargingReader {
     ChargingReader(Log out, String powerUnit, String timeUnit) {
         this.out = out; this.powerUnit = powerUnit; this.timeUnit = timeUnit;
         String[] names = { "getChargingStatus", "getChargingFinish", "getRemainChargingTime", "getChargingInfo", "getChargeVCU9Info",
-                "getVCMS_EvsePwrDis", "getCCM_EvseMainsPwr", "getOBC_AcPwrDis", "getChargeRate", "getChargeEVSE", "getEvseStatus", "getEVSEStatus",
+                "getVCMS_EvsePwrDis", "getCCM_EvseMainsPwr", "getOBC_AcPwrDis", "getChargeRate", "getObcEvseRdyState", "getChargeEVSE", "getEvseStatus", "getEVSEStatus",
                 "isCharging", "isChargeCableConnected", "getChargingPowerKw", "getChargingPowerW", "getRemainingChargingTimeMinutes", "getRemainingChargingTimeSeconds" };
         for (String name : names) for (String iface : new String[] { CarApi.HSCAN, CarApi.HEV }) {
             try {
@@ -41,7 +41,26 @@ final class ChargingReader {
             } catch (Throwable unavailable) { }
         }
         discoverEnums();
+        // The head unit can store the framework in the ODEX companion of a stub JAR.
+        namedPair("CHARGE_STATUS", "CHARGING", "NONE_CHARGING");
+        namedPair("CHARGE_EVSE", "READY", "NOT_READY");
     }
+
+    private void namedPair(String type, String yes, String no) {
+        if (enums.containsKey(type)) return;
+        try {
+            Class<?> status = Class.forName("com.hkmc.telematics.hscan.tm_interface.TM_HSCANDefine$" + type, false, loader);
+            int on = status.getField(yes).getInt(null);
+            int off = status.getField(no).getInt(null);
+            if (on != off) {
+                Map<Integer,String> namesByCode = new HashMap<>();
+                namesByCode.put(on, yes);
+                namesByCode.put(off, no);
+                enums.put(type, namesByCode);
+            }
+        } catch (Exception | LinkageError unavailable) { }
+    }
+
     static final class Query {
         final String iface;
         final int tx;
@@ -177,6 +196,8 @@ final class ChargingReader {
             s.state = ChargingData.state(rateName); // FAST/NORMAL by themselves remain unknown.
             if (s.state != ChargingData.State.UNKNOWN) s.statusSource = "CHARGE_RATE." + rateName;
         }
+        String ready = source.symbol(source.read("getObcEvseRdyState"), "CHARGE_EVSE");
+        if ("READY".equals(ready) || "NOT_READY".equals(ready)) s.evseReady = "READY".equals(ready);
         Object evse = source.read("getChargeEVSE");
         if (evse == null) evse = source.read("getEvseStatus");
         if (evse == null) evse = source.read("getEVSEStatus");

@@ -33,7 +33,7 @@ public final class CpClimate extends ModEntry {
     /** left in DiPO's files folder at each CarPlay session when adb_keepalive is on; svc/helper.sh acts on it */
     static final String ADB_REQUEST = "cpc-adb-req";
     /** shown on the Vehicle page; keep in step with mod.json */
-    static final String VERSION = "1.3.3-ev6.16";
+    static final String VERSION = "1.3.3-ev6.17";
     static final String GUARD_FILE = "cp-climate-guard";
     static final int GUARD_STARTS = 2;
     static final long GUARD_MS = 10 * 60 * 1000L;
@@ -49,6 +49,7 @@ public final class CpClimate extends ModEntry {
     static final Set<String> copied = new HashSet<String>();
     static boolean busy;
     static CarPlayMedia media;
+    static final ProjectionHealth health = new ProjectionHealth();
     private final SharedTheme sharedTheme = new SharedTheme();
 
 
@@ -143,9 +144,15 @@ public final class CpClimate extends ModEntry {
                 }
             }, log);
             VehicleState.mediaControls = media;
-            if (context != null && DIPO.equals(app.processName)) DashboardMediaLink.start(context, media);
+            if (context != null && DIPO.equals(app.processName)) DashboardMediaLink.start(context, media, () -> VehicleHub.snapshot(true));
             ChargingReader.configuredPowerUnit = m.settingString("charging_power_unit", "unverified");
             ChargingReader.configuredTimeUnit = m.settingString("charging_time_unit", "unverified");
+            if (context != null && DIPO.equals(app.processName)) {
+                try {
+                    VehicleHub.instance = new VehicleHub(video, dir, m.settingBoolean("energy_history", true), log);
+                    VehicleHub.instance.start();
+                } catch (RuntimeException | LinkageError unavailable) { log.log("HEALTH telemetry unavailable"); }
+            }
             VehicleEvents.enabled = m.settingBoolean("vehicle_notifications", true);
             VehicleState[] state = new VehicleState[1];
             for (int lane = 0; lane < 2; lane++) lanes[lane] = new VsChannel(lane, dir, log, state, lanes);
@@ -237,16 +244,32 @@ public final class CpClimate extends ModEntry {
                 copyLater(COPY_DELAY_MS, false);
             }
         });
-        // Observe decoder failures and the stock receiver's own frame requests. This does not
-        // claim to repair a frozen Surface or add a second recovery loop to the stock decoder.
+        final boolean recovery = m.enabled() && m.settingBoolean("frame_recovery", true)
+                && CarApi.ev6Target(CarApi.product()) && starts.size() <= GUARD_STARTS && lanes[0] != null;
+        final android.os.Handler recoveryHandler = new android.os.Handler(android.os.Looper.getMainLooper());
         for (final String point : new String[] { "dipo.carplay.decode_failure", "dipo.carplay.force_key_frame", "dipo.carplay.screen_timeout" }) {
             try {
                 m.hook(app.classLoader, point, new MethodHook() {
                     @Override
                     protected void beforeHookedMethod(Param p) {
                         try {
-                            if (video.allowDiagnostic())
-                                mod.log("VIDEO " + point + " " + java.util.Arrays.toString(p.args) + " " + video.describe());
+                            final long id = video.sessionId();
+                            final Object receiver = p.thisObject;
+                            if (!projection.owns(receiver, id)) return;
+                            int code = point.endsWith("force_key_frame") ? -1 : point.endsWith("screen_timeout") ? 4
+                                    : p.args.length == 1 && p.args[0] instanceof Integer ? (Integer) p.args[0] : 0;
+                            boolean request = health.event(id, android.os.SystemClock.elapsedRealtime(), code);
+                            if (request && recovery) recoveryHandler.postDelayed(() -> {
+                                try {
+                                    if (!health.take(id, android.os.SystemClock.elapsedRealtime(),
+                                            m.enabled() && video.carPlayVisible() && !VideoUi.borrowed())) return;
+                                    if (!projection.owns(receiver, id)) return;
+                                    Object result = hmgapi.hook.Points.call(app.classLoader, "dipo.carplay.force_key_frame", receiver);
+                                    if (!(result instanceof Enum) || !"OK".equals(((Enum<?>) result).name())) health.failure(id);
+                                } catch (Throwable unavailable) { health.failure(id); }
+                                m.log("HEALTH " + health.report());
+                            }, 400);
+                            if (video.allowDiagnostic()) mod.log("VIDEO " + point + " code=" + code + " " + video.describe());
                         } catch (Throwable ignored) { /* Logging must never interrupt the stock decoder. */ }
                     }
                 });
@@ -305,7 +328,11 @@ public final class CpClimate extends ModEntry {
         private final File dir;
         private final VsChannel[] lanes;
         private final VsChannel.Log log;
-        private Object current;
+        private volatile Object current;
+
+        boolean owns(Object receiver, long id) {
+            return id != 0 && current == receiver && video.sessionId() == id;
+        }
 
         Projection(VideoContext video, File dir, VsChannel[] lanes, VsChannel.Log log) {
             this.video = video;
@@ -323,6 +350,7 @@ public final class CpClimate extends ModEntry {
             current = service;
             IapBridge.carPlay = service;
             video.session(true);
+            health.reset(video.sessionId());
             if (VideoUi.enabled) {
                 VideoUi.install(service, service.getClass().getClassLoader());
                 VideoMessages.sessionChanged(video.sessionId());
@@ -336,6 +364,8 @@ public final class CpClimate extends ModEntry {
             current = null;
             long ended = video.sessionId();
             video.session(false);
+            log.log("HEALTH " + health.report());
+            health.reset(0);
             IapBridge.carPlay = null;
             VideoMessages.sessionChanged(0);
             VideoUi.detach(service);

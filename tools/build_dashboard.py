@@ -26,7 +26,7 @@ def build_dashboard(args, work, package, dex_args):
         "--min-sdk-version", "19", "--target-sdk-version", "19", "--version-code", args.version.rsplit("-ev6.", 1)[1],
         "--version-name", args.version, "--java", gen, "-o", base, compiled_resources)
     shared = ROOT / "mod/src/ioniq6/cpclimate"
-    common_sources = ["CarApi", "OemBinder", "ChargingReader", "ChargingData", "VehicleReading",
+    common_sources = ["EvData", "CarApi", "OemBinder", "ChargingReader", "ChargingData", "VehicleReading",
                       "Conditioning", "ProcessIdentity", "DashboardMediaProtocol", "DashboardMediaLink"]
     run("javac", "--release", "8", "-encoding", "UTF-8", "-Xlint:-options",
         "-cp", os.pathsep.join(map(str, (android, client))), "-d", classes,
