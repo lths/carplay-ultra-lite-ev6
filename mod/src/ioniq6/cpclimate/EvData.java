@@ -31,6 +31,17 @@ final class EvData {
         double n = number(key);
         return Double.isNaN(n) || Double.isInfinite(n) ? VehicleReading.NONE : format("%.1f %s", n, unit);
     }
+    // CVEV Gen 2 reports half-percent counts. Match the EV app's range check before rounding.
+    void chargeTargets(int slow, int quick) {
+        chargeTarget("SLOW", slow);
+        chargeTarget("QUICK", quick);
+    }
+    private void chargeTarget(String key, int raw) {
+        if (raw >= 100 && raw <= 200) put(key, Math.round(raw * .5f));
+        else fields.remove(key);
+    }
+    String targets() { return percent("SLOW") + " / " + percent("QUICK"); }
+
     static double capacity(int raw) {
         int wh = raw * 2;
         for (int profile : new int[]{58000, 77400, 84000})

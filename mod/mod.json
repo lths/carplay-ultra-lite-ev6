@@ -1,7 +1,7 @@
 {
   "id": "cp-climate",
   "name": "CarPlay Ultra-Lite",
-  "version": "1.3.3-ev6.17",
+  "version": "1.3.3-ev6.18",
   "hmgapi": ">=1.1.0-rc.1",
   "authors": [
     "cp-climate contributors"

@@ -33,7 +33,7 @@ public final class CpClimate extends ModEntry {
     /** left in DiPO's files folder at each CarPlay session when adb_keepalive is on; svc/helper.sh acts on it */
     static final String ADB_REQUEST = "cpc-adb-req";
     /** shown on the Vehicle page; keep in step with mod.json */
-    static final String VERSION = "1.3.3-ev6.17";
+    static final String VERSION = "1.3.3-ev6.18";
     static final String GUARD_FILE = "cp-climate-guard";
     static final int GUARD_STARTS = 2;
     static final long GUARD_MS = 10 * 60 * 1000L;
@@ -258,17 +258,22 @@ public final class CpClimate extends ModEntry {
                             if (!projection.owns(receiver, id)) return;
                             int code = point.endsWith("force_key_frame") ? -1 : point.endsWith("screen_timeout") ? 4
                                     : p.args.length == 1 && p.args[0] instanceof Integer ? (Integer) p.args[0] : 0;
-                            boolean request = health.event(id, android.os.SystemClock.elapsedRealtime(), code);
-                            if (request && recovery) recoveryHandler.postDelayed(() -> {
+                            ProjectionHealth.Attempt request = health.event(id, android.os.SystemClock.elapsedRealtime(), code);
+                            // Even zero-delay requests run outside the receiver callback to avoid native re-entry.
+                            if (request != null && recovery) recoveryHandler.postDelayed(() -> {
                                 try {
-                                    if (!health.take(id, android.os.SystemClock.elapsedRealtime(),
-                                            m.enabled() && video.carPlayVisible() && !VideoUi.borrowed())) return;
+                                    boolean visible = m.enabled() && video.carPlayVisible() && !VideoUi.borrowed();
+                                    long now = android.os.SystemClock.elapsedRealtime();
+                                    if (!health.take(request, now, visible)) return;
                                     if (!projection.owns(receiver, id)) return;
                                     Object result = hmgapi.hook.Points.call(app.classLoader, "dipo.carplay.force_key_frame", receiver);
-                                    if (!(result instanceof Enum) || !"OK".equals(((Enum<?>) result).name())) health.failure(id);
+                                    boolean ok = result instanceof Enum && "OK".equals(((Enum<?>) result).name());
+                                    if (!ok) health.failure(id);
+                                    m.log("VIDEO frame request session=" + id + " code=" + code + " waitMs="
+                                            + (now - request.at) + " accepted=" + ok);
                                 } catch (Throwable unavailable) { health.failure(id); }
                                 m.log("HEALTH " + health.report());
-                            }, 400);
+                            }, request.delayMs);
                             if (video.allowDiagnostic()) mod.log("VIDEO " + point + " code=" + code + " " + video.describe());
                         } catch (Throwable ignored) { /* Logging must never interrupt the stock decoder. */ }
                     }

@@ -191,7 +191,7 @@ final class CarVehicle extends Thread implements VehiclePage.Listener {
                 { "speed", "Speed", "speedometer" } };
         for (String[] row : body) page.line(S_BODY, row[0], row[1], row[2]);
         String[][] metrics = { { "aux_battery", "12V battery", "battery.100" }, { "trip", "Observed trip", "gauge" },
-                { "trip_eff", "Estimated efficiency", "bolt" }, { "targets", "AC / DC targets (beta)", "powerplug" },
+                { "trip_eff", "Estimated efficiency", "bolt" }, { "targets", "AC / DC targets", "powerplug" },
                 { "charge_added", "Estimated energy added", "bolt" } };
         for (int i = 0; i < metrics.length; i++)
             page.line(i < 3 ? S_BODY : S_CHARGING, metrics[i][0], metrics[i][1], metrics[i][2]);
@@ -496,7 +496,7 @@ final class CarVehicle extends Thread implements VehiclePage.Listener {
                 fresh.put("trip_eff", !unitKnown || Double.isNaN(efficiency) ? VehiclePage.NONE :
                         miles ? EvData.format("~%.1f mi/kWh", efficiency / VehicleReading.KM_PER_MILE)
                                 : EvData.format("~%.1f km/kWh", efficiency));
-                fresh.put("targets", data.percent("SLOW") + " / " + data.percent("QUICK"));
+                fresh.put("targets", data.targets());
                 fresh.put("charge_added", data.quantity("added", "kWh"));
                 CarClimate climate = CarClimate.instance;
                 if (climate != null) fresh.putAll(climate.comfortValues());

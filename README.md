@@ -1,15 +1,31 @@
 # CarPlay Ultra-Lite for EV6
 
 Development port for a **2024 Kia EV6, Gen5W USA firmware 260507**. Current test version:
-**1.3.3-ev6.17**. Based on [SafariForest's CarPlay Ultra-Lite 1.3.3](https://github.com/SafariForest/carplay-ultra-lite-gen5w/releases/tag/v1.3.3-test).
+**1.3.3-ev6.18**. Based on [SafariForest's CarPlay Ultra-Lite 1.3.3](https://github.com/SafariForest/carplay-ultra-lite-gen5w/releases/tag/v1.3.3-test).
 Requires working wireless CarPlay, **HMG-API 1.1.0-rc.1 or later**, and the existing theme-enabled routing dependency.
 The owner uses iOS 27.2 and confirms **ventilation, wheel heat, range, odometer and battery percentage work**
 on ev6.2. The November 17 control trace also confirms passenger seat-heat OFF, wheel on/off, and low ventilation
-on/off for both front seats through vehicle feedback. Battery preconditioning was traced to the separate Launchpad / Precondition app being absent;
-see the [diagnostic finding and USB installation path](docs/PRECONDITIONING-DIAGNOSTICS.md).
+on/off for both front seats through vehicle feedback. For installations using the separate Launchpad /
+Precondition app, see the [original diagnostic and USB installation path](docs/PRECONDITIONING-DIAGNOSTICS.md).
+The HMG-API conditioning service has its own startup path described below.
 
 This independently hosted repository retains upstream history and an `upstream` remote.
 [UPSTREAM.md](UPSTREAM.md) preserves the original documentation.
+
+## Changes in ev6.18
+
+This test build addresses the three findings from the ev6.17 wireless session on CVEV USA 260507.
+
+- The root helper supplies the mod ID for both HMG-API commands. When **Battery conditioning through HMG-API**
+  is enabled, it requests startup of the local service, with up to three attempts on command failure.
+  Heating still requires an explicit request and the existing HMG-API checks.
+- A screen timeout schedules an immediate key-frame request on the main queue. Decoder errors get 100 ms
+  to clear. A timeout takes priority over a pending decoder retry. Superseded callbacks and callbacks from
+  previous sessions cannot consume a fresh request. Visibility, parked video and retry limits still apply.
+- The Vehicle page and EV6 Dashboard use Kia's Gen 2 half-percent conversion for the AC and DC targets.
+  Raw values from 100 through 200 are valid. Each side is checked separately before rounding. This is read-only.
+- The tests cover the root daemon syntax, transient startup failures, the 230 ms timeout-to-disconnect
+  interval and charge target handling across the dashboard connection. Confirmation in the EV6 is pending.
 
 ## Changes in ev6.17
 
@@ -231,7 +247,7 @@ No manufacturer binary is included; no other firmware recipe is imported.
 
 ## Install and test
 
-For the existing installation, use **`cp-climate-1.3.3-ev6.17-usb.zip`**.
+For the existing installation, use **`cp-climate-1.3.3-ev6.18-usb.zip`**.
 Keep the existing wireless and theme-enabled routing mods. See [installation and test steps](docs/INSTALL-EV6.md).
 The complete `carplay-ultra-lite-ev6-1.3.3-ev6.8-install-usb.zip` also carries the unchanged signed routing dependency
 and its source for an installation that needs it. The checker USB ZIP is optional for this car.
@@ -279,8 +295,8 @@ python3 tools/rebuild_segment.py --zig /path/to/zig
 python3 tools/test.py --android-jar /path/to/android.jar --sdk /path/to/hmgapi-sdk
 python3 tools/package.py mod --d8-jar /path/to/r8.jar --sdk /path/to/hmgapi-sdk --android-jar /path/to/android.jar --android-build-tools /path/to/build-tools/34.0.0
 python3 tools/package.py check --d8-jar /path/to/r8.jar --sdk /path/to/hmgapi-sdk --android-jar /path/to/android.jar
-python3 tools/bundle.py --upstream-bundle /path/to/carplay-ultra-lite-bundle-1.0.0.zip --mod-package out/mod/cp-climate-1.3.3-ev6.17.zip --sdk /path/to/hmgapi-sdk
-python3 tools/build_hmg_upgrade.py --assets /path/to/verified-stable-assets --mod-package out/mod/cp-climate-1.3.3-ev6.17.zip --sdk /path/to/hmgapi-sdk
+python3 tools/bundle.py --upstream-bundle /path/to/carplay-ultra-lite-bundle-1.0.0.zip --mod-package out/mod/cp-climate-1.3.3-ev6.18.zip --sdk /path/to/hmgapi-sdk
+python3 tools/build_hmg_upgrade.py --assets /path/to/verified-stable-assets --mod-package out/mod/cp-climate-1.3.3-ev6.18.zip --sdk /path/to/hmgapi-sdk
 ```
 
 `test.py` also uses Python `cryptography` for the independent encrypted transport test.

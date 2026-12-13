@@ -29,6 +29,7 @@ def main():
     parser.add_argument("--sdk", type=Path)
     args = parser.parse_args()
     run("Filtered USB log export", ["python3", ROOT / "tests/log_export_test.py"])
+    run("Conditioning service startup", ["python3", ROOT / "tests/conditioning_startup_test.py"])
     run("Offline preconditioning diagnostic", ["python3", ROOT / "tests/preconditioning_diagnostic_test.py"])
     with tempfile.TemporaryDirectory(prefix="ev6-tests-") as temporary:
         work = Path(temporary)

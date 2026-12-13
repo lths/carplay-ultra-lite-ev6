@@ -1,8 +1,8 @@
-# EV6 ev6.17 update and test
+# EV6 ev6.18 update and test
 
-For the owner's existing installation, use **cp-climate-1.3.3-ev6.17-usb.zip**.
-This test build adds EV6 energy and trip pages, a climate strip, receiver recovery and call handover tracking.
-The new readings and controls still need a parked test on the target firmware.
+For the owner's existing installation, use **cp-climate-1.3.3-ev6.18-usb.zip**.
+This build corrects conditioning service startup, decodes AC and DC charge targets and shortens the
+response to receiver errors. These changes still need a parked test on the target firmware.
 Open **EV6 Dashboard** from
 **CarPlay → Vehicle → Head unit** or Kia's app menu.
 The dashboard's **Now Playing** card provides **Previous**, **Play**, **Pause** and **Next**.
@@ -22,14 +22,14 @@ The optional migration to EV Routing 0.5.2 and the shared theme is described in 
 
 1. Confirm HMG-API is **1.1.0-rc.1 or later**. The new video observer hooks require that version.
 2. Unzip the update USB ZIP. Copy **HMGAPI** and **CarPlayUltraLite-Logs** to the USB stick root.
-3. In HMG-API, select **Check USB updates**, install **CarPlay Ultra-Lite 1.3.3-ev6.17**, apply and restart the unit.
+3. In HMG-API, select **Check USB updates**, install **CarPlay Ultra-Lite 1.3.3-ev6.18**, apply and restart the unit.
    Keep the working official wireless mod and the existing theme-enabled routing mod enabled.
 4. Keep **CarPlay Ultra** on in this mod and the matching **CarPlay theme** on in the routing mod.
 5. Reconnect CarPlay. Remove the installation USB stick while establishing wireless CarPlay.
    If CarPlay still shows or opens Apple's **Radio** app, or the Climate controls remain absent, forget the car
    on both the head unit and the iPhone (**Settings → General → CarPlay**, plus Bluetooth), then pair again to
    refresh the cached vehicle description.
-6. Check for **1.3.3-ev6.17** under CarPlay's **Vehicle → Head unit** section.
+6. Check for **1.3.3-ev6.18** under CarPlay's **Vehicle → Head unit** section.
 
 ## Incoming calls
 
@@ -50,8 +50,9 @@ The optional migration to EV Routing 0.5.2 and the shared theme is described in 
 
 - **Settings** changes the start page, distance units, battery temperature scale, climate strip and seat shortcuts.
   The fan opens Kia Climate. Seat and wheel buttons open level selectors. Cabin setpoints follow the car.
-- **Energy** shows available readings. Check the AC and DC targets against Kia before relying on them.
-  The beta display accepts named generation-2 values from 50 to 100 in steps of ten. EVSE ready describes
+- **Energy** and **Vehicle → Charging** show the AC target first and the DC target second.
+  Compare both with Kia’s charge limits. The Gen 2 reader converts half-percent counts to 50–100%.
+  Invalid values appear as dashes. The mod cannot change these limits. EVSE ready describes
   the on-board charger's equipment signal. A connected cable, active charging and a warm pack are separate facts.
   Compare minimum cell temperature and conditioning with the car. Unknown values appear as dashes.
   The chart keeps the last verified kW sample for each whole SOC in the latest observed charge.
@@ -78,10 +79,13 @@ The optional migration to EV Routing 0.5.2 and the shared theme is described in 
 
 ## Display and navigation
 
-**CarPlay picture recovery** waits 400 ms after a receiver error. A reset, an existing key-frame request,
-a hidden CarPlay screen or parked video can cancel it. Requests are at least ten seconds apart and limited
-to three per rolling minute per session. A successful request cannot confirm that the display recovered.
-Disable the setting and restart to turn off automatic requests.
+**CarPlay picture recovery** queues a fresh frame immediately after a screen timeout. Decoder errors
+get 100 ms to clear. A timeout takes priority over a queued decoder retry. A reset, an existing key-frame
+request, a hidden CarPlay screen, parked video or disconnection can cancel recovery. Requests are at least
+ten seconds apart and limited to three per rolling minute per session. If the image freezes, look for
+`VIDEO frame request` in the diagnostic log. It records the actual scheduling delay and whether the receiver
+accepted the request. Acceptance cannot confirm that the picture returned. A lost connection may still
+require reconnecting. Disable the setting and restart to turn off automatic requests.
 
 Wireless 2.2.0 already offers **Turn-by-turn on the cluster and HUD** (`tbt`) and its optional car-format
 mode (`tbt_standard`). Use those controls in Wireless. Test with a supported route while parked.
@@ -117,8 +121,11 @@ apply and restart; **Vehicle → Comfort → Steering-wheel heat** still uses th
 **AirPlay video while parked (experimental)** defaults off and has its own restart setting.
 The default preconditioning switch uses the existing Precondition app. To use HMG-API 1.1.0 instead, finish
 any outstanding Precondition request, turn on **Battery conditioning through HMG-API**, and restart.
-Check **Preconditioning request** in the Charging section after a start or stop. The adjacent conditioning
-indicator reports activity from the car.
+With HMG-API enabled, the helper starts the conditioning service at boot without requesting battery heat.
+Check **Vehicle → Charging → Preconditioning request** for an initial status such as **Off**.
+After a manual request, use the adjacent conditioning indicator to confirm activity from the car.
+If the status stays unavailable, check `hmgapid services cp-climate` for a running conditioning service
+and `hmgapid service-log cp-climate helper` for startup errors.
 
 **CarPlay dock position** defaults to Bottom with climate bar. Side uses the edge and removes that climate bar.
 **Hide duplicate Kia climate pop-ups in CarPlay** defaults off. Enable it and restart to check on the EV6.

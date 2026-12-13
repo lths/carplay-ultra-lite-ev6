@@ -4,8 +4,8 @@
 # - the ambient light switch: "1" or "0" left in cpc-lights-req goes into Light Vibes' "enabled" setting, which
 #   its daemon picks up within half a second; the current state goes back in cpc-lights-state ("1", "0", or
 #   "none" when Light Vibes has no settings folder yet: open its app once).
-# - battery preconditioning: whether Launchpad holds a manual request (its own "requested" record) goes back in
-#   cpc-precond-state ("1", "0", or "none" without Launchpad). Read only: Launchpad itself sends every command.
+# - battery preconditioning: start the optional status/command service and report Launchpad ownership.
+#   Starting the service only opens the local link. It never requests battery heating on boot.
 # - adb over USB after a CarPlay connect (setting adb_keepalive, a test aid): DiPO leaves cpc-adb-req at each
 #   CarPlay session; 12 s later the port's live mode goes to host and back to adb, as the ADB mod's "ADB over
 #   USB" switch does when turned off and on (sys.usb.config; the saved persist. copy is not touched).
@@ -16,9 +16,23 @@ REQ=$DIPO/cpc-lights-req
 STATE=$DIPO/cpc-lights-state
 PRECOND=$DIPO/cpc-precond-state
 
-if hmgapid setting-get | grep -Eq '"hmg_conditioning"[[:space:]]*:[[:space:]]*true'; then
-    hmgapid service-start conditioning
-fi
+# hmgapid uses its root command syntax for this helper, even though it belongs to the mod.
+start_conditioning_service() {
+    for attempt in 1 2 3; do
+        if config=$(hmgapid setting-get cp-climate); then
+            if ! echo "$config" | grep -Eq '"hmg_conditioning"[[:space:]]*:[[:space:]]*true[[:space:]]*[,}]'; then
+                return 0
+            fi
+            if hmgapid service-start cp-climate conditioning; then
+                return 0
+            fi
+        fi
+        [ "$attempt" = 3 ] || sleep 1
+    done
+    echo "conditioning service startup unavailable after 3 attempts"
+}
+start_conditioning_service
+unset config
 
 # the Ioniq 6 port (NEMESIS package ambient-sound), then the HMG-API mod
 settings() {

@@ -86,7 +86,7 @@ final class EvPanel extends View {
                 metric(c, 24, 29, ChargingData.label(charge.state) + "  ·  " + sample.soc(),
                         charge.power == null ? "—" : format("%.1f kW", charge.power));
                 metric(c, 308, 29, "Time left", ChargingData.duration(charge.minutes));
-                metric(c, 24, 108, "AC / DC targets  ·  beta", data.percent("SLOW") + " / " + data.percent("QUICK"));
+                metric(c, 24, 108, "AC / DC targets", data.targets());
                 metric(c, 308, 108, "Minimum cell temperature", temp);
                 metric(c, 24, 187, "Added  ·  estimate", data.quantity("added", "kWh"));
                 metric(c, 308, 187, "Thermal management", DashboardVehicle.conditioningLabel(sample.readings));

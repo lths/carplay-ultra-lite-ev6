@@ -122,7 +122,7 @@
    "type": "toggle",
    "default": true,
    "title": "CarPlay picture recovery",
-   "description": "Ask for a fresh frame after receiver timeouts or decoder errors while CarPlay is visible. Limited to three attempts per minute. Restart afterwards.",
+   "description": "While CarPlay is visible, ask for a fresh frame immediately after screen timeouts or after 100 ms for decoder errors. Limited to three attempts per minute. Restart afterwards.",
    "apply": "restart"
   },
   {

@@ -29,10 +29,21 @@ public final class Ev6SimulationTest {
         EvData d = frame(10, 1234, 50, 85, true, 101.5);
         check(d.fresh(10) && d.fresh(12009) && !d.fresh(12010) && !d.fresh(9), "freshness boundaries");
         ByteArrayOutputStream bytes = new ByteArrayOutputStream();
+        d.chargeTargets(180, 200);
+        check("90% / 100%".equals(d.targets()), "EV6 Gen 2 slow/quick target counts");
         d.write(new DataOutputStream(bytes));
         EvData copy = EvData.read(new DataInputStream(new ByteArrayInputStream(bytes.toByteArray())));
         check(copy.fields.equals(d.fields) && copy.at == 10 && copy.charge.state == ChargingData.State.CHARGING, "wire fields");
         near(copy.charge.power, 101.5);
+        check("90% / 100%".equals(copy.targets()), "dashboard and Vehicle share the decoded targets");
+        d.chargeTargets(100, 179);
+        check("50% / 90%".equals(d.targets()), "lower limit and OEM half-step rounding");
+        d.chargeTargets(99, 201);
+        check("— / —".equals(d.targets()), "invalid targets clear old values");
+        d.chargeTargets(-1, 160);
+        check("— / 80%".equals(d.targets()), "unavailable AC cannot hide valid DC");
+        d.chargeTargets(120, 255);
+        check("60% / —".equals(d.targets()), "invalid DC cannot hide valid AC");
         check(copy.charge.minutes == null && copy.integer("unit") == -1, "absent units remain unknown");
         for (int size : new int[]{-1, 65, 2}) {
             bytes.reset();
@@ -108,28 +119,44 @@ public final class Ev6SimulationTest {
     static void reconnect() {
         ProjectionHealth h = new ProjectionHealth();
         VideoContext v = new VideoContext(() -> 0, () -> "com.daudio.app.dipo");
+        // Replay the 230 ms timeout-to-disconnect window from ev6.17.
+        h.reset(1);
+        ProjectionHealth.Attempt delayed = h.event(1, 975, 1);
+        ProjectionHealth.Attempt immediate = h.event(1, 1000, 4);
+        check(delayed.delayMs == 100 && immediate.delayMs == 0, "timeout takes priority");
+        check(!h.take(delayed, 1075, true), "superseded callback");
+        check(h.take(immediate, 1080, true) && !h.take(immediate, 1081, true), "single request before teardown");
+        check(h.report().contains("keyframes=1"), "request counted");
+        h.reset(0);
+        h.reset(2);
+        check(!h.take(h.event(2, 0, 4), 2501, true), "expired callback");
+        ProjectionHealth.Attempt stale = null;
         for (int i = 1; i <= 500; i++) {
             v.session(true);
             long id = v.sessionId();
             h.reset(id);
-            check(id == i && !h.take(id - 1, 400, true), "stale callback");
-            check(h.event(id, 0, 4) && !h.event(id, 1, 2), "coalesced timeout");
-            check(!h.take(id, 400, false), "hidden");
-            h.event(id, 500, 3);
+            ProjectionHealth.Attempt timeout = h.event(id, 0, 4);
+            check(id == i && !h.take(stale, 1, true), "stale callback");
+            check(timeout.delayMs == 0 && h.event(id, 1, 2) == null && h.event(id, 2, 4) == null, "coalesced timeout");
+            check(!h.take(timeout, 10, false), "hidden");
+            ProjectionHealth.Attempt decode = h.event(id, 500, 3);
             h.event(id, 520, 0);
-            check(!h.take(id, 900, true), "recovered");
-            h.event(id, 1000, 4);
+            check(!h.take(decode, 600, true), "recovered");
+            timeout = h.event(id, 1000, 4);
             h.event(id, 1020, -1);
-            check(!h.take(id, 1400, true) && !h.event(id, 1500, 4), "stock request");
+            check(!h.take(timeout, 1040, true) && h.event(id, 1500, 4) == null, "stock request");
             for (int n = 0; n < 3; n++) {
                 long at = 12000 + n * 11000;
-                check(h.event(id, at, 1) && h.take(id, at + 400, v.carPlayVisible()), "visible recovery");
-                check(!h.event(id, at + 401, 4), "cooldown");
+                decode = h.event(id, at, 1);
+                check(h.take(decode, at + decode.delayMs, v.carPlayVisible()), "visible recovery");
+                check(h.event(id, at + 401, 4) == null, "cooldown");
             }
-            check(!h.event(id, 48000, 4) && !h.event(id, 61000, 4) && h.event(id, 72400, 4), "budget");
+            check(h.event(id, 48000, 4) == null && h.event(id, 72099, 4) == null, "rolling budget");
+            stale = h.event(id, 72100, 4);
+            check(stale != null, "budget released");
             v.session(false);
             h.reset(0);
-            check(!h.take(id, 72800, true) && !h.event(id, 72900, 1), "disconnected session");
+            check(!h.take(stale, 72200, true) && h.event(id, 72200, 1) == null, "disconnected session");
         }
         CallPopupPolicy.Watch w = new CallPopupPolicy.Watch();
         check(w.update("p", "P", 4, true, "p", 1, false) == KEEP_CARPLAY, "ring");

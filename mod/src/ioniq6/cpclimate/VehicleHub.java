@@ -66,10 +66,7 @@ final class VehicleHub extends Thread {
     private void electric(EvData d) {
         if (get(CarVehicle.HEV, CarApi.HEV, generation) != 2) return;
         d.reading("capacity", EvData.capacity(flag("BMS_EVENERGYCAPA")), 50, 90);
-        for (String key : new String[]{"SLOW", "QUICK"}) {
-            int value = flag("TARGET_SOC_" + key);
-            if (value >= 50 && value <= 100 && value % 10 == 0) d.put(key, value);
-        }
+        d.chargeTargets(flag("TARGET_SOC_SLOW"), flag("TARGET_SOC_QUICK"));
         // Gen 2 scales from the EV Routing 0.5.2 adapter, resolved through the firmware's named flags.
         int c = flag("DATC_CLMTPWRCNSMPTN_W"), e = flag("PWR_OTHER_ECU");
         int b = flag("DATC_BATTERYCOMPPWRCON_W"), h = flag("XEV_BATHEATPWRMONCON_W");
@@ -112,6 +109,7 @@ final class VehicleHub extends Thread {
         if (!persist) { file.delete(); new File(dir, "ev6-energy-v1.tmp").delete(); }
         EnergyJournal journal = new EnergyJournal(persist ? file : null);
         long lastReport = -1, lastOwner = -1;
+        String lastTargets = null;
         while (!isInterrupted()) {
             long now = SystemClock.elapsedRealtime();
             long session = video.sessionId();
@@ -126,6 +124,11 @@ final class VehicleHub extends Thread {
                     if (session == video.sessionId() && d.fresh(SystemClock.elapsedRealtime())) {
                         journal.observe(d, System.currentTimeMillis());
                         latest = d;
+                        String targets = d.targets();
+                        if (lastOwner != session || !targets.equals(lastTargets)) {
+                            log.log("VEH charge targets AC / DC " + targets);
+                            lastTargets = targets;
+                        }
                         if (lastOwner != session || lastReport < 0 || now - lastReport >= 60000) {
                             log.log("HEALTH " + d.text("status") + " soc=" + d.fields.containsKey("soc")
                                     + " charge=" + d.charge.state + " energy=" + d.fields.containsKey("capacity"));
