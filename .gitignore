@@ -9,3 +9,5 @@ artifacts/
 check/cp-climate-check.jar
 check/report/
 logs/
+docs/OldSource/
+wired/lib/libcpultheme.so

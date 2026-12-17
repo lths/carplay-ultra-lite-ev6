@@ -1,0 +1,14 @@
+# cp-climate (b10o k33): the CarPlay theme with HMG-API alone. ARM32 260507 libiap2session.so (md5 fc7cb675...).
+# The identification builder (iAP2SessionPacketMakePacketUsingParamListNew, 0x1aa04) branches into a gate with a handler
+# word (zero: the builder's own first instruction, then back: stock behavior). libcpultheme.so arms it (ThemeNative).
+# The gate and both verify regions are those of the E-GMP CarPlay EV Routing mod's native-fc7 and the wireless CarPlay
+# mod's carplay-identification-fc7 (GPL-3.0-or-later / AGPL-3.0), so HMG-API never puts two of them on one library:
+# the second is refused as a conflict, in the log only. Nothing is written at 0x129c6 (their group 0x13 enable is not
+# part of the theme); the region is verified and owned so that the three recipes always exclude each other.
+id cp-climate-theme-fc7
+file /system/lib/libiap2session.so
+verify 0x129c6 26 5c765cb2d7f9419dfa166e4e76a2db20 -
+verify 0x1aa04 4 92f20d7715dc751e34cfb9ae51a4a65b -
+segment 0x500000 dff818c0bcf1000f00f00a8060470000314756450100000021000000000000002de9f04fdff804c0fc44604700000000
+rel32 0x2c 0x2c 0x1aa09
+branch 0x1aa04 0x0

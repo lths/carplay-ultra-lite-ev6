@@ -1,8 +1,9 @@
 # CarPlay Ultra-Lite for EV6
 
 Development port for a **2024 Kia EV6, Gen5W USA firmware 260507**. Current test version:
-**1.3.3-ev6.18**. Based on [SafariForest's CarPlay Ultra-Lite 1.3.3](https://github.com/SafariForest/carplay-ultra-lite-gen5w/releases/tag/v1.3.3-test).
-Requires working wireless CarPlay, **HMG-API 1.1.0-rc.1 or later**, and the existing theme-enabled routing dependency.
+**1.3.3-ev6.22**. Based on [SafariForest's CarPlay Ultra-Lite 1.3.3](https://github.com/SafariForest/carplay-ultra-lite-gen5w/releases/tag/v1.3.3-test).
+Both builds require **HMG-API 1.1.0-rc.1 or later**. The standard update keeps the current Wireless
+and theme provider setup. The separate wired build uses stock USB CarPlay and requires network approval.
 The owner uses iOS 27.2 and confirms **ventilation, wheel heat, range, odometer and battery percentage work**
 on ev6.2. The November 17 control trace also confirms passenger seat-heat OFF, wheel on/off, and low ventilation
 on/off for both front seats through vehicle feedback. For installations using the separate Launchpad /
@@ -11,6 +12,63 @@ The HMG-API conditioning service has its own startup path described below.
 
 This independently hosted repository retains upstream history and an `upstream` remote.
 [UPSTREAM.md](UPSTREAM.md) preserves the original documentation.
+
+## Changes in ev6.22
+
+- Parked video remembers an early Play or Pause command. An item arriving after the video screen
+  opens can start without waiting for a second Play command.
+- Unsupported content protection and missing video links now trigger a playback notice and return
+  the screen to CarPlay. This receiver still cannot play FairPlay-protected Apple TV titles.
+- See the [wireless video check](docs/INSTALL-EV6.md#wireless-video-check-for-ev622) for a clear H.264/AAC test stream.
+
+## Changes in ev6.21
+
+[Installation and parked checks](docs/INSTALL-EV6.md) cover both builds. Use the standard USB update
+for the existing EV6. The wired-only package under `out/mod/wired/` shares its mod ID and signing key.
+Install one variant at a time. Both keep the CVEV USA 260507 firmware restriction.
+
+- Wired Ultra uses the existing vehicle, cluster and theme channels over USB networking. The optional
+  standalone theme uses the unmodified ARM32 JNI library and matching fc7 recipe from Universal CarPlay
+  Ultra 1.1.2. See [attribution](wired/UNIVERSAL-NOTICE.md). Packaging checks both file hashes.
+  The public prerelease includes the standard USB update only. To also build the standalone wired
+  variant locally, place the original Universal 1.1.2 library at `wired/lib/libcpultheme.so` before
+  running `tools/package.py mod`. The standard build works without it.
+- The receiver checks the stock build, logs the selected provider and cleans up retired experiment files.
+  Standalone identification yields to active Wireless or EV Routing. Shared registration checks for legacy routing.
+  Receiver placement hints are optional and limited to the receiver library load.
+- Equipment detection retries incomplete readings while idle. Rear temperature indicators mirror the driver
+  setpoint on detected rear heated seats. A selectable USM wheel switch reads both heat indicators.
+- Optional callback matching checks the full listener contract when the original fingerprint differs.
+  Additional Hyundai, Kia and Genesis model labels affect presentation only.
+- The full LIVI feature profile stays selected by default. The non-audio profile omits extra advertised audio
+  capabilities. It does not change call-screen ownership or redirect phone audio.
+
+## Changes in ev6.20
+
+This build adapts selected ideas from Universal CarPlay Ultra 1.1.2 for the EV6. The EV6 receiver,
+theme provider, call filter and audio settings are retained. Install only the EV6 package.
+
+- CarPlay Climate can place both vent direction controls on either front seat. Driver stays the default.
+  The iPhone controls the final layout. The vehicle description uses Kia and EV6 labels.
+- Front ventilation and wheel heater availability are checked at startup. Both wheel buttons recheck
+  reported state before sending. Optional rear heat adds low, high and off to the Climate app on
+  supported sides. **Vehicle → Comfort** remains available.
+- The receiver saves the two temperature targets and last manual blower step in its private files.
+  Climate can display previous targets while off. Restoring the blower when leaving AUTO is opt-in.
+- The vehicle-state receiver validates a replacement stream before switching away from a working one.
+  The theme and virtual cluster streams wait for the session phone. Consumed vehicle-state and theme
+  keys are removed from disk and cleared from the session cache at disconnect.
+- See the [settings and parked checks](docs/INSTALL-EV6.md#ev620-comfort-and-reconnect-checks).
+  The physical EV6 and iPhone still need testing.
+
+## Changes in ev6.19
+
+- When you answer on the CarPlay touchscreen, the filter now catches a second automatic request from Kia
+  for the active-call controls. It keeps the original ownership deadline and handoff checks for that phone.
+  Manual controls and calls already active when first seen still go through to Kia.
+- The Bluetooth app keeps two small local files with call-screen decisions and changes in foreground screen
+  and audio state. See [incoming-call checks](docs/INSTALL-EV6.md#incoming-calls) for details. A parked test
+  on the EV6 is pending.
 
 ## Changes in ev6.18
 
@@ -247,7 +305,7 @@ No manufacturer binary is included; no other firmware recipe is imported.
 
 ## Install and test
 
-For the existing installation, use **`cp-climate-1.3.3-ev6.18-usb.zip`**.
+For the existing installation, use **`cp-climate-1.3.3-ev6.22-usb.zip`**.
 Keep the existing wireless and theme-enabled routing mods. See [installation and test steps](docs/INSTALL-EV6.md).
 The complete `carplay-ultra-lite-ev6-1.3.3-ev6.8-install-usb.zip` also carries the unchanged signed routing dependency
 and its source for an installation that needs it. The checker USB ZIP is optional for this car.
@@ -295,8 +353,8 @@ python3 tools/rebuild_segment.py --zig /path/to/zig
 python3 tools/test.py --android-jar /path/to/android.jar --sdk /path/to/hmgapi-sdk
 python3 tools/package.py mod --d8-jar /path/to/r8.jar --sdk /path/to/hmgapi-sdk --android-jar /path/to/android.jar --android-build-tools /path/to/build-tools/34.0.0
 python3 tools/package.py check --d8-jar /path/to/r8.jar --sdk /path/to/hmgapi-sdk --android-jar /path/to/android.jar
-python3 tools/bundle.py --upstream-bundle /path/to/carplay-ultra-lite-bundle-1.0.0.zip --mod-package out/mod/cp-climate-1.3.3-ev6.18.zip --sdk /path/to/hmgapi-sdk
-python3 tools/build_hmg_upgrade.py --assets /path/to/verified-stable-assets --mod-package out/mod/cp-climate-1.3.3-ev6.18.zip --sdk /path/to/hmgapi-sdk
+python3 tools/bundle.py --upstream-bundle /path/to/carplay-ultra-lite-bundle-1.0.0.zip --mod-package out/mod/cp-climate-1.3.3-ev6.22.zip --sdk /path/to/hmgapi-sdk
+python3 tools/build_hmg_upgrade.py --assets /path/to/verified-stable-assets --mod-package out/mod/cp-climate-1.3.3-ev6.22.zip --sdk /path/to/hmgapi-sdk
 ```
 
 `test.py` also uses Python `cryptography` for the independent encrypted transport test.

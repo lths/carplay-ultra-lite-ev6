@@ -39,11 +39,11 @@ def main():
         run("Native hooks", [native])
         classes = work / "classes"
         classes.mkdir()
-        names = ["Bplist", "ChaChaPoly", "ClimateMap", "Opack", "OpackCodec", "OpackSummary", "VehiclePage", "VehicleReading", "VehicleDescription", "VehicleState", "VsChannel", "VsData", "CarApi", "CarPlayMedia", "DashboardMediaProtocol", "Conditioning", "ProcessIdentity", "VideoContext", "ParkedState", "VideoStreamSink", "ChargingData", "VehicleEvents", "FreshAirProfile", "IntakeProtocol", "IntakeTrainer", "SessionCommandQueue", "ProjectionFeedback"]
-        names.extend(["CallPopupPolicy", "ProjectionHealth", "EnergyJournal", "EvData"])
+        names = ["Bplist", "ChaChaPoly", "ClimateMap", "Opack", "OpackCodec", "OpackSummary", "VehiclePage", "VehicleReading", "VehicleDescription", "VehicleModel", "ListenerLayout", "VehicleState", "VsChannel", "VsData", "CarApi", "CarPlayMedia", "DashboardMediaProtocol", "Conditioning", "ProcessIdentity", "VideoContext", "ParkedState", "VideoStreamSink", "ChargingData", "VehicleEvents", "FreshAirProfile", "IntakeProtocol", "IntakeTrainer", "SessionCommandQueue", "ProjectionFeedback"]
+        names.extend(["UiSync", "UiSyncChannel", "SessionStreams", "ClimateMemory", "CallPopupPolicy", "CallScreenLog", "ProjectionHealth", "EnergyJournal", "EvData"])
         sources = [SRC / (name + ".java") for name in names]
         tests = ["ClimateMapTest", "SessionPairTest", "CompatibilityTest", "CarPlayMediaTest", "ConditioningTest", "DiagnosticsTest", "VideoContextTest", "VsChannelTest", "ForkImprovementsTest", "ParkedStateTest", "VideoStreamSinkTest", "EnergyAndIntakeTest", "IntakeLearningTest"]
-        tests.extend(["CallPopupPolicyTest", "Ev6SimulationTest"])
+        tests.extend(["CallPopupPolicyTest", "Ev6SimulationTest", "UiSyncTest", "StreamHandoffTest", "ComfortTest"])
         sources += [ROOT / "tests" / (name + ".java") for name in tests]
         sources += [ROOT / "check/src/ioniq6/cpclimate/check/Main.java", ROOT / "tests/CheckReportTest.java"]
         run("Compile host Java and checker", ["javac", "--release", "8", "-d", classes, *sources])
@@ -52,7 +52,7 @@ def main():
         run("Guarded HMG-API conditioning", ["java", "-cp", classes, "ioniq6.cpclimate.ConditioningTest"])
         run("Stock intake handoff and cross-client learning", ["java", "-cp", classes, "ioniq6.cpclimate.IntakeLearningTest", work])
         run("CarPlay startup Home and manual media controls", ["java", "-cp", classes, "ioniq6.cpclimate.CarPlayMediaTest"])
-        run("CarPlay call screen ownership and Bluetooth fallback", ["java", "-cp", classes, "ioniq6.cpclimate.CallPopupPolicyTest"])
+        run("CarPlay call screen ownership and Bluetooth fallback", ["java", "-cp", classes, "ioniq6.cpclimate.CallPopupPolicyTest", work])
         run("Simulated EV6, energy history and reconnects", ["java", "-cp", classes, "ioniq6.cpclimate.Ev6SimulationTest", work])
         run("OPACK diagnostics and route privacy", ["java", "-cp", classes, "ioniq6.cpclimate.DiagnosticsTest"])
         run("Video event context", ["java", "-cp", classes, "ioniq6.cpclimate.VideoContextTest"])
@@ -60,6 +60,13 @@ def main():
         run("Park feedback guard", ["java", "-cp", classes, "ioniq6.cpclimate.ParkedStateTest"])
         run("Encrypted video side streams", ["java", "-cp", classes, "ioniq6.cpclimate.VideoStreamSinkTest", work])
         run("Encrypted vehicle-state transport", ["java", "-cp", classes, "ioniq6.cpclimate.VsChannelTest", work, sys.executable, ROOT / "tests/phone_sim.py"])
+        run("Climate layout, feedback and memory", ["java", "-cp", classes, "ioniq6.cpclimate.ComfortTest", work])
+        run("Encrypted stream replacement", ["java", "-cp", classes, "ioniq6.cpclimate.StreamHandoffTest", work])
+        fixture = dict(small=7, mid=300, wide=70000, huge=5000000000, neg=-2, s="Cluster_Display",
+                       u="Zürich ✓", t=True, f=False, d=bytes([1, 2, 3]), l=[1, "two"], n={"x": 2}, r=1.5, long="a"*40)
+        (work / "py.plist").write_bytes(plistlib.dumps(fixture, fmt=plistlib.FMT_BINARY))
+        run("Theme stream", ["java", "-cp", classes, "ioniq6.cpclimate.UiSyncTest", work, work / "py.plist", work / "java.plist"])
+        assert plistlib.loads((work / "java.plist").read_bytes())["u"] == "Zürich ✓"
         run("Session pairing", ["java", "-cp", classes, "ioniq6.cpclimate.SessionPairTest", work])
         run("Compatibility verdicts", ["java", "-cp", classes, "ioniq6.cpclimate.check.CheckReportTest"])
 
@@ -90,10 +97,11 @@ def main():
             full.mkdir()
             sdk = args.sdk.resolve() / "lib"
             cp = os.pathsep.join(str(p.resolve()) for p in (args.android_jar, sdk / "hmgapi-runtime.jar", sdk / "hmgapi-runtime-stubs.jar", sdk / "hmgapi-client.jar"))
-            extra = [ROOT / "tests/VehiclePageTest.java", ROOT / "tests/AudioNoticeTest.java", ROOT / "tests/VideoMessagesTest.java", ROOT / "tests/ChargingReaderTest.java", ROOT / "tools/MkVspi.java"]
+            extra = [ROOT / "tests/ParityTest.java", ROOT / "tests/VehiclePageTest.java", ROOT / "tests/AudioNoticeTest.java", ROOT / "tests/VideoMessagesTest.java", ROOT / "tests/ChargingReaderTest.java", ROOT / "tools/MkVspi.java"]
             service = ROOT / "mod/service/ioniq6/cpclimate/ConditioningService.java"
             run("Compile all mod sources", ["javac", "--release", "8", "-cp", cp, "-d", full, *SRC.glob("*.java"), service, *extra])
             runtime = str(full) + os.pathsep + cp
+            run("Universal parity", ["java", "-cp", runtime, "ioniq6.cpclimate.ParityTest", work])
             run("Vehicle page", ["java", "-cp", runtime, "ioniq6.cpclimate.VehiclePageTest"])
             run("Audio and notices", ["java", "-cp", runtime, "ioniq6.cpclimate.AudioNoticeTest"])
             run("OEM charging adapter and parked charge port", ["java", "-cp", runtime, "ioniq6.cpclimate.ChargingReaderTest"])

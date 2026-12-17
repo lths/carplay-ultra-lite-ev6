@@ -248,14 +248,16 @@ public class UiSyncTest {
         f.write(keys);
         f.close();
         final List<String> logs = new ArrayList<String>();
+        SessionStreams streams = new SessionStreams();
         new UiSyncChannel(dir, new VsChannel.Log() {
             @Override
             public synchronized void log(String msg) {
                 logs.add(msg);
             }
-        }, UiSync.layout("Modular")).start();
+        }, UiSync.layout("Modular"), streams).start();
         Thread.sleep(300);
         Socket s = new Socket("127.0.0.1", UiSyncChannel.PORT);
+        streams.authenticated(s);
         // the phone writes with the car's read key and reads with its write key
         ChaChaPoly phoneCipher = new ChaChaPoly(wr, rd);
         VsChannel.Writer phone = new VsChannel.Writer(s, s.getOutputStream(), phoneCipher);

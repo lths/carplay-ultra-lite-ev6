@@ -2,7 +2,7 @@ package ioniq6.cpclimate;
 
 import java.io.ByteArrayOutputStream;
 import java.io.File;
-import java.io.FileInputStream;
+import java.net.SocketTimeoutException;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.net.InetSocketAddress;
@@ -40,6 +40,9 @@ final class VsChannel extends Thread {
     final Log out;
     final VehicleState[] state;
     final VsChannel[] lanes;
+    final SessionStreams streams;
+    private final java.util.Set<Socket> pending = new java.util.HashSet<>();
+    private long sequence, promoted;
     private volatile Socket current;
     private Writer writer;
     private VehicleState writerOwner;
@@ -73,10 +76,17 @@ final class VsChannel extends Thread {
         this.out = out;
         this.state = state;
         this.lanes = lanes;
+        VsChannel sibling = lanes[1 - lane];
+        streams = sibling == null ? new SessionStreams() : sibling.streams;
         setDaemon(true);
     }
 
     /** true while the phone is connected on this lane */
+    // Called under the common state lock, before replacing the idle vehicle description.
+    boolean connecting() {
+        return !pending.isEmpty() || isOpen() || new File(dir, "cpc-vs-" + lane + ".key").exists();
+    }
+
     synchronized boolean isOpen() {
         return writer != null && writer.sock == current && !current.isClosed();
     }
@@ -131,11 +141,15 @@ final class VsChannel extends Thread {
     void endSession() {
         synchronized (state) {
             state[0] = null;
+            streams.end();
             for (VsChannel channel : lanes) if (channel != null) channel.closeCurrent();
         }
     }
 
     private synchronized void closeCurrent() {
+        for (Socket socket : pending) close(socket);
+        pending.clear();
+        promoted = 0;
         if (current != null) close(current);
         current = null;
         writer = null;
@@ -146,18 +160,15 @@ final class VsChannel extends Thread {
      * The initial connections may race. A reconnect on one lane also keeps the state of a
      * surviving sibling until the projection actually ends.
      */
-    VehicleState startSession() { return startSession(null); }
-
-    private VehicleState startSession(Socket socket) {
+    VehicleState startSession() {
         long now = System.nanoTime() / 1000000L;
         // one decision for both lanes, under the shared state's lock: the phone opens them within
         // milliseconds, so whichever comes second joins the session the first one started
         synchronized (state) {
-            if (socket != null && socket != this.current) return null;
             VehicleState current = state[0];
             VsChannel other = lanes[1 - lane];
             if (current != null && (now - current.startedAt < SESSION_PAIRING_MS
-                    || other != null && other.isOpenFor(current))) {
+                    || isOpenFor(current) || other != null && other.isOpenFor(current))) {
                 out.log("VS" + lane + " joins the session's vehicle state");
                 return current;
             }
@@ -180,14 +191,16 @@ final class VsChannel extends Thread {
             out.log("VS" + lane + " listening on port " + (PORT + lane));
             while (true) {
                 final Socket sock = s.accept();
-                synchronized (this) {
-                    if (current != null) close(current);
-                    current = sock;
+                final long ticket;
+                synchronized (state) {
+                    if (pending.size() >= 4) { close(sock); continue; }
+                    pending.add(sock);
+                    ticket = ++sequence;
                 }
                 new Thread("cp-climate-vs" + lane + "-conn") {
                     @Override
                     public void run() {
-                        serve(sock);
+                        serve(sock, ticket);
                     }
                 }.start();
             }
@@ -196,12 +209,37 @@ final class VsChannel extends Thread {
         }
     }
 
-    void serve(Socket sock) {
+    // Serialize ownership changes with endSession, but never wait for network input under this lock.
+    private VehicleState promote(Writer next, long ticket, byte[] keys, boolean passive) {
+        synchronized (state) {
+            Socket socket = next.sock;
+            if (!pending.contains(socket) || ticket <= promoted || !streams.valid(lane, keys, socket)) return null;
+            if (passive) {
+                // The second lane can be receive-only. It must never displace an established stream.
+                VsChannel sibling = lanes[1 - lane];
+                if (current != null || sibling == null || !sibling.isOpenFor(state[0])
+                        || !streams.matches(socket)) return null;
+            } else if (!streams.authenticated(socket)) return null;
+            VehicleState owner = startSession();
+            synchronized (this) {
+                if (current != null) close(current);
+                current = socket;
+                writer = next;
+                writerOwner = owner;
+            }
+            pending.remove(socket);
+            promoted = ticket;
+            out.log("VS" + lane + " transport ready");
+            return owner;
+        }
+    }
+
+    private void serve(Socket sock, long ticket) {
         long started = System.nanoTime();
         String outcome = "closed";
         int logged = 0;
         try {
-            byte[] keys = readKeys();
+            byte[] keys = streams.takeKeys(dir, lane, sock);
             if (keys == null) {
                 outcome = "keys_unavailable";
                 return;
@@ -213,20 +251,27 @@ final class VsChannel extends Thread {
             InputStream in = sock.getInputStream();
             OutputStream os = sock.getOutputStream();
             Writer w = new Writer(sock, os, cipher);
-            VehicleState owner = startSession(sock);
-            if (owner == null) return;
-            synchronized (this) {
-                if (current != sock) return;
-                writer = w;
-                writerOwner = owner;
-            }
-            out.log("VS" + lane + " transport ready");
+            VehicleState owner = null;
+            sock.setSoTimeout(250);
             byte[] sealed = new byte[64 * 1024];
             int have = 0;
             ByteArrayOutputStream plain = new ByteArrayOutputStream();
             while (true) {
                 if (have == sealed.length) sealed = java.util.Arrays.copyOf(sealed, sealed.length * 2);
-                int n = in.read(sealed, have, sealed.length - have);
+                if (owner == null && (System.nanoTime() - started) / 1000000L >= SessionStreams.WAIT_MS) {
+                    outcome = "setup_timeout";
+                    return;
+                }
+                int n;
+                try {
+                    n = in.read(sealed, have, sealed.length - have);
+                } catch (SocketTimeoutException waiting) {
+                    if (owner == null && have == 0 && plain.size() == 0 && streams.matches(sock)) {
+                        owner = promote(w, ticket, keys, true);
+                        if (owner != null) sock.setSoTimeout(0);
+                    }
+                    continue;
+                }
                 if (n < 0) break;
                 have += n;
                 int used = cipher.open(sealed, have, plain);
@@ -248,6 +293,11 @@ final class VsChannel extends Thread {
                     int kind = be32(p, at + 4), type = be32(p, at + 16);
                     long token = (long) be32(p, at + 20) << 32 | (be32(p, at + 24) & 0xffffffffL);
                     byte[] body = java.util.Arrays.copyOfRange(p, at + HEADER, at + size);
+                    if (owner == null) {
+                        if (kind != SYNC && kind != ASYNC && kind != REPLY) { outcome = "invalid_header"; return; }
+                        owner = promote(w, ticket, keys, false);
+                        if (owner != null) sock.setSoTimeout(0);
+                    }
                     if (sock != current || !owns(state, owner)) {
                         outcome = "replaced";
                         return;
@@ -265,6 +315,7 @@ final class VsChannel extends Thread {
         } catch (Throwable t) {
             outcome = t.getClass().getSimpleName();
         } finally {
+            synchronized (state) { pending.remove(sock); }
             synchronized (this) {
                 if (writer != null && writer.sock == sock) {
                     writer = null;
@@ -275,27 +326,6 @@ final class VsChannel extends Thread {
             close(sock);
             out.log("VS" + lane + " transport ended reason=" + outcome + " messages=" + logged
                     + " durationMs=" + (System.nanoTime() - started) / 1000000L);
-        }
-    }
-
-    byte[] readKeys() {
-        File f = new File(dir, "cpc-vs-" + lane + ".key");
-        byte[] b = new byte[72];
-        try {
-            InputStream in = new FileInputStream(f);
-            try {
-                int got = 0;
-                while (got < b.length) {
-                    int n = in.read(b, got, b.length - got);
-                    if (n < 0) return null;
-                    got += n;
-                }
-                return b;
-            } finally {
-                in.close();
-            }
-        } catch (Exception e) {
-            return null;
         }
     }
 

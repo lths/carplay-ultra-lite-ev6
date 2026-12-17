@@ -31,9 +31,9 @@ final class CarPlayCallPopup {
     private final Handler main = new Handler(Looper.getMainLooper());
     private final Method phoneApp, hfpManager, hfpPhone, hfpCalls, hfpService, callStatus;
     private final Method connectedDevices, hfpAudioState, projectionPhone, clearStart, clearRequestedStart;
-    private String pendingPhone;
+    private CallPopupPolicy.Session current;
+    private final CallScreenLog history;
     private boolean replaying;
-    private long generation;
     private int reports;
 
     static void install(ModContext mod, LoadedApp app) {
@@ -59,6 +59,9 @@ final class CarPlayCallPopup {
     private CarPlayCallPopup(ModContext mod, LoadedApp loaded) throws Exception {
         this.mod = mod;
         app = loaded.context;
+        java.io.File files = null;
+        try { files = app.getFilesDir(); } catch (RuntimeException ignored) {}
+        history = new CallScreenLog(files);
         ClassLoader loader = loaded.classLoader;
         // Verified against the CVEV USA 260507 stock app and framework. Read the app's existing HFP client.
         Class<?> phone = Class.forName("com.android.phone.utils.PhoneApp", false, loader);
@@ -93,97 +96,130 @@ final class CarPlayCallPopup {
             Intent intent = (Intent) p.args[0];
             if (!automatic(intent)) {
                 if (intent != null && "android.bluetooth.intent.action.INCOMING_CALL".equals(intent.getAction())) {
-                    generation++;
-                    pendingPhone = null;
+                    current = null;
+                    report("manual or camera launch allowed");
                 }
                 return;
             }
-            if (!enabled() || !VolumeKeys.carPlayInFront(app)) {
-                generation++;
-                pendingPhone = null;
+            String top = foreground();
+            if (!enabled() || !VolumeKeys.DIPO.equals(top)) {
+                current = null;
+                report("Kia launch allowed top=" + screen(top));
                 return;
             }
             Snapshot state = read();
+            if (current != null && current.repeat(state.connected, state.carPlayPhone, state.handsFreePhone,
+                    state.handsFreeCall, state.bluetoothAudioOff)) {
+                if (current.confirmed) clearStartFlags(state.phoneApp);
+                p.setResult(null);
+                report((current.confirmed ? "blocked active repeat " : "repeat pending ") + state.describe());
+                return;
+            }
+            current = null;
             if (!CallPopupPolicy.canWait(true, state.connected, state.carPlayPhone, state.handsFreePhone,
                     state.handsFreeCall == null ? Integer.MIN_VALUE : state.handsFreeCall, state.bluetoothAudioOff)) {
-                generation++;
-                pendingPhone = null;
-                report("Kia launch allowed; " + state.describe());
+                report("Kia launch allowed " + state.describe());
                 return;
             }
-            if (CallPopupPolicy.samePhone(pendingPhone, state.handsFreePhone)) {
-                p.setResult(null);
-                return;
-            }
-            final long token = ++generation;
-            pendingPhone = null;
-            if (CallPopupPolicy.carPlayOwnsCall(state.carPlayCall)) {
-                clearStartFlags(state.phoneApp);
-                watch(token, (Context) p.thisObject, new Intent(intent), null, state.handsFreePhone);
-                p.setResult(null);
-                report("kept incoming call on CarPlay");
-                return;
-            }
+            CallPopupPolicy.Session session = new CallPopupPolicy.Session(state.handsFreePhone);
             Context context = (Context) p.thisObject;
             Intent saved = new Intent(intent);
             Bundle options = p.args[1] == null ? null : new Bundle((Bundle) p.args[1]);
-            String phone = state.handsFreePhone;
-            if (main.postDelayed(() -> finish(token, context, saved, options, phone), WAIT_MS)) {
-                pendingPhone = phone;
+            if (CallPopupPolicy.carPlayOwnsCall(state.carPlayCall)) {
+                keep(session, context, saved, options, state);
                 p.setResult(null);
+            } else if (main.postDelayed(() -> finish(session, context, saved, options), WAIT_MS)) {
+                current = session;
+                p.setResult(null);
+                report("waiting for ownership " + state.describe());
             }
         } catch (Throwable error) {
-            generation++;
-            pendingPhone = null;
+            current = null;
             report("Kia launch allowed: " + error.getClass().getSimpleName());
         }
     }
 
-    private void finish(long token, Context context, Intent intent, Bundle options, String phone) {
-        if (token != generation || !CallPopupPolicy.samePhone(phone, pendingPhone)) return;
-        pendingPhone = null;
+    private void finish(CallPopupPolicy.Session session, Context context, Intent intent, Bundle options) {
+        if (current != session || session.confirmed) return;
+        current = null;
         try {
             Snapshot state = read();
             CallPopupPolicy.Decision decision = CallPopupPolicy.decide(enabled(), VolumeKeys.carPlayInFront(app),
-                    state.connected, phone, state.handsFreePhone, state.carPlayPhone,
+                    state.connected, session.phone, state.handsFreePhone, state.carPlayPhone,
                     state.handsFreeCall, state.carPlayCall, state.bluetoothAudioOff);
-            if (decision != CallPopupPolicy.Decision.SHOW_KIA) {
-                if (state.handsFreePhone == null || CallPopupPolicy.samePhone(phone, state.handsFreePhone))
-                    clearStartFlags(state.phoneApp);
-                if (decision == CallPopupPolicy.Decision.KEEP_CARPLAY) watch(token, context, intent, options, phone);
-                report(decision == CallPopupPolicy.Decision.KEEP_CARPLAY ? "kept incoming call on CarPlay" : "call ended before launch");
+            if (decision == CallPopupPolicy.Decision.KEEP_CARPLAY) {
+                keep(session, context, intent, options, state);
                 return;
             }
-            report("using Kia fallback; " + state.describe());
+            if (decision == CallPopupPolicy.Decision.CALL_ENDED) {
+                if (state.handsFreePhone == null || CallPopupPolicy.samePhone(session.phone, state.handsFreePhone))
+                    clearStartFlags(state.phoneApp);
+                report("call ended before launch");
+                return;
+            }
+            report("using Kia fallback " + state.describe());
         } catch (Throwable error) {
+            current = null;
             report("using Kia fallback: " + error.getClass().getSimpleName());
         }
         launch(context, intent, options);
     }
 
-    private void watch(long token, Context context, Intent intent, Bundle options, String phone) {
-        CallPopupPolicy.Watch policy = new CallPopupPolicy.Watch();
-        main.postDelayed(new Runnable() {
+    private void keep(CallPopupPolicy.Session session, Context context, Intent intent, Bundle options, Snapshot initial)
+            throws Exception {
+        clearStartFlags(initial.phoneApp);
+        session.confirmed = true;
+        current = session;
+        report("kept incoming call on CarPlay " + initial.describe());
+        if (!main.postDelayed(new Runnable() {
+            private String previous = "carplay " + initial.describe();
+
             @Override public void run() {
-                if (token != generation) return;
+                if (current != session) return;
                 try {
-                    if (!enabled()) return;
+                    if (!enabled()) {
+                        current = null;
+                        return;
+                    }
                     Snapshot state = read();
-                    CallPopupPolicy.Decision action = policy.update(phone, state.handsFreePhone, state.handsFreeCall,
-                            state.connected, state.carPlayPhone, state.carPlayCall, state.bluetoothAudioActive);
-                    if (action == CallPopupPolicy.Decision.CALL_ENDED) return;
-                    if (action == CallPopupPolicy.Decision.SHOW_KIA) {
-                        String top = VolumeKeys.foregroundPackage(app);
-                        if (VolumeKeys.DIPO.equals(top) || (!state.connected && "com.android.launcher3".equals(top))) {
+                    CallPopupPolicy.Decision action = session.watch.update(session.phone, state.handsFreePhone,
+                            state.handsFreeCall, state.connected, state.carPlayPhone, state.carPlayCall,
+                            state.bluetoothAudioActive);
+                    String top = foreground();
+                    String sample = screen(top) + " " + state.describe();
+                    if (action != CallPopupPolicy.Decision.KEEP_CARPLAY) {
+                        current = null;
+                        report("tracking ended " + action + " top=" + sample);
+                        if (action == CallPopupPolicy.Decision.SHOW_KIA && (VolumeKeys.DIPO.equals(top)
+                                || (!state.connected && "com.android.launcher3".equals(top)))) {
                             report("hands-free fallback after projection loss");
                             launch(context, intent, options);
                         }
                         return;
                     }
-                    main.postDelayed(this, 1200);
-                } catch (Throwable unavailable) { report("call tracking stopped"); }
+                    if (!previous.equals(sample)) {
+                        report("tracking top=" + sample);
+                        previous = sample;
+                    }
+                    if (!main.postDelayed(this, 1200)) current = null;
+                } catch (Throwable unavailable) {
+                    current = null;
+                    report("call tracking stopped");
+                }
             }
-        }, 800);
+        }, 800)) throw new IllegalStateException("call monitor unavailable");
+    }
+
+    private String foreground() {
+        try { return VolumeKeys.foregroundPackage(app); }
+        catch (RuntimeException unavailable) { return null; }
+    }
+
+    private static String screen(String top) {
+        if (VolumeKeys.DIPO.equals(top)) return "carplay";
+        if (APP.equals(top)) return "kia";
+        if ("com.android.launcher3".equals(top)) return "launcher";
+        return top == null ? "unknown" : "other";
     }
 
     private void launch(Context context, Intent intent, Bundle options) {
@@ -236,7 +272,10 @@ final class CarPlayCallPopup {
     }
 
     private void report(String message) {
-        if (reports++ < 48) mod.log("CALLUI " + message);
+        history.record(message);
+        if (reports++ < 48) {
+            try { mod.log("CALLUI " + message); } catch (RuntimeException ignored) {}
+        }
     }
 
     private static final class Snapshot {
@@ -248,7 +287,8 @@ final class CarPlayCallPopup {
 
         String describe() {
             return "projection=" + connected + " samePhone=" + CallPopupPolicy.samePhone(carPlayPhone, handsFreePhone)
-                    + " hfpState=" + handsFreeCall + " carPlayState=" + carPlayCall + " bluetoothAudioOff=" + bluetoothAudioOff;
+                    + " hfpState=" + handsFreeCall + " carPlayState=" + carPlayCall + " bluetoothAudioOff=" + bluetoothAudioOff
+                    + " bluetoothAudioActive=" + bluetoothAudioActive;
         }
     }
 }

@@ -18,15 +18,17 @@ final class ClusterSink extends Thread {
     final VsChannel.Log out;
     final int port;
     final String what;
+    private final SessionStreams streams;
 
-    ClusterSink(VsChannel.Log out) {
-        this(out, PORT, "cluster");
+    ClusterSink(VsChannel.Log out, SessionStreams streams) {
+        this(out, streams, PORT, "cluster");
     }
 
     /** a sink for another stream the phone opens (the videoPlayback experiment's data streams) */
-    ClusterSink(VsChannel.Log out, int port, String what) {
+    ClusterSink(VsChannel.Log out, SessionStreams streams, int port, String what) {
         super("cp-climate-" + what);
         this.out = out;
+        this.streams = streams;
         this.port = port;
         this.what = what;
         setDaemon(true);
@@ -41,6 +43,7 @@ final class ClusterSink extends Thread {
             out.log(what + " listening on port " + port + " (experiment)");
             while (true) {
                 final Socket sock = s.accept();
+                if (!streams.reserve(sock)) { VsChannel.close(sock); continue; }
                 new Thread("cp-climate-cluster-conn") {
                     @Override
                     public void run() {
@@ -54,11 +57,11 @@ final class ClusterSink extends Thread {
     }
 
     void drain(Socket sock) {
-        String who = String.valueOf(sock.getRemoteSocketAddress());
-        out.log(what + " stream from " + who);
+
         long total = 0, next = REPORT_BYTES;
         long start = System.currentTimeMillis();
         try {
+            if (!streams.awaitPhone(sock)) return;
             InputStream in = sock.getInputStream();
             byte[] buf = new byte[64 * 1024];
             int n;
@@ -72,6 +75,7 @@ final class ClusterSink extends Thread {
         } catch (Throwable t) {
             out.log(what + " stream error: " + t);
         } finally {
+            streams.release(sock);
             try {
                 sock.close();
             } catch (Throwable ignored) {

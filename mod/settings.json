@@ -10,6 +10,74 @@
    "apply": "restart"
   },
   {
+   "key": "wired_carplay",
+   "type": "toggle",
+   "default": false,
+   "title": "Wired CarPlay Ultra",
+   "description": "Allow the Ultra data channels over USB networking. Requires HMG-API network approval for cp-climate. Disables USB ADB keepalive.",
+   "apply": "restart"
+  },
+  {
+   "key": "audio_profile",
+   "type": "choice",
+   "default": "livi_all",
+   "title": "Ultra feature profile",
+   "description": "Use the non-audio profile to omit the additional LIVI audio capabilities from CarPlay identification.",
+   "apply": "restart",
+   "options": [
+    {
+     "value": "livi_all",
+     "title": "Full (default)"
+    },
+    {
+     "value": "livi_nonaudio",
+     "title": "Non-audio"
+    }
+   ]
+  },
+  {
+   "key": "rear_temperature",
+   "type": "toggle",
+   "default": false,
+   "title": "Rear temperature indicators",
+   "description": "Mirror the driver setpoint on detected rear heated seats. Read-only. Enable rear heat detection first.",
+   "apply": "restart"
+  },
+  {
+   "key": "wheel_backend",
+   "type": "choice",
+   "default": "vr",
+   "title": "Steering wheel heat control",
+   "description": "Use the standard EV6 control unless the alternative USM switch and feedback have been confirmed for your hardware.",
+   "apply": "restart",
+   "options": [
+    {
+     "value": "vr",
+     "title": "EV6 (VR and BCM)"
+    },
+    {
+     "value": "usm",
+     "title": "USM switch (experimental)"
+    }
+   ]
+  },
+  {
+   "key": "dynamic_listeners",
+   "type": "toggle",
+   "default": false,
+   "title": "Compatible climate callbacks",
+   "description": "Allow reordered firmware callbacks when methods match supported listener layouts.",
+   "apply": "restart"
+  },
+  {
+   "key": "native_room",
+   "type": "toggle",
+   "default": false,
+   "title": "Receiver memory placement",
+   "description": "Try to keep the receiver library out of small address gaps during startup. Experimental.",
+   "apply": "restart"
+  },
+  {
    "key": "dock_position",
    "type": "choice",
    "default": "bottom",
@@ -34,7 +102,7 @@
    "type": "toggle",
    "default": true,
    "title": "Keep incoming calls on the CarPlay screen",
-   "description": "Hides Kia's duplicate incoming-call screen when CarPlay confirms the call from the same iPhone. If CarPlay does not take the call, Kia opens. After a handover, Kia can resume the same phone’s call screen. Audio routing stays with the phone and Kia. Restart after changing.",
+   "description": "Keeps Kia’s automatic call controls from covering CarPlay while ringing and after answer on the same iPhone. If CarPlay does not take the call, Kia opens. After a handover, Kia can resume the same phone’s call screen. Audio routing stays with the phone and Kia. Restart after changing.",
    "apply": "restart"
   },
   {
@@ -54,6 +122,34 @@
    "apply": "restart"
   },
   {
+   "key": "vent_card",
+   "type": "choice",
+   "default": "driver",
+   "title": "Vent direction card",
+   "description": "Choose which front seat the upper and lower vent controls appear under. Restart and reconnect after changing.",
+   "options": [
+    {"value": "driver", "title": "Driver side"},
+    {"value": "passenger", "title": "Passenger side"}
+   ],
+   "apply": "restart"
+  },
+  {
+   "key": "automatic_trim",
+   "type": "toggle",
+   "default": true,
+   "title": "Detect front comfort equipment",
+   "description": "Check seat ventilation options and wheel-heater support at startup. Turn off to use the manual layout settings. Live checks still apply when you use a control.",
+   "apply": "restart"
+  },
+  {
+   "key": "restore_manual_fan",
+   "type": "toggle",
+   "default": false,
+   "title": "Restore manual fan speed after AUTO",
+   "description": "When you turn AUTO off in CarPlay with climate running, request the last manual fan speed reported by Kia. Experimental. Restart after changing.",
+   "apply": "restart"
+  },
+  {
    "key": "native_seat_cooling",
    "type": "toggle",
    "default": true,
@@ -65,8 +161,8 @@
    "key": "rear_seat_heat",
    "type": "toggle",
    "default": false,
-   "title": "Rear seat heat in Vehicle (experimental)",
-   "description": "Adds low, high and off for each equipped rear seat in Vehicle > Comfort. Commands require the two-step heater option and valid live seat feedback. Restart and reconnect after changing.",
+   "title": "Rear seat heat in Climate and Vehicle (experimental)",
+   "description": "Adds low, high and off in Vehicle > Comfort. Climate also shows each rear heater confirmed at startup. Commands require the two-step heater option and valid live seat feedback. Restart and reconnect after changing.",
    "apply": "restart"
   },
   {
@@ -82,7 +178,7 @@
    "type": "toggle",
    "default": false,
    "title": "AirPlay video while parked (experimental)",
-   "description": "Enables video from supported iPhone apps. Playback requires an active CarPlay session and fresh confirmation that the gear is in P; leaving P or losing feedback stops playback. Uses the phone's CarPlay audio. FairPlay-protected content is unsupported. New on this EV6 and needs a parked test. Restart afterwards.",
+   "description": "Plays unprotected video from supported iPhone apps. FairPlay-protected Apple TV titles are unsupported. CarPlay audio stays on the phone's audio channel. Leaving P or losing fresh Park feedback stops playback. Restart after changing.",
    "apply": "restart"
   },
   {

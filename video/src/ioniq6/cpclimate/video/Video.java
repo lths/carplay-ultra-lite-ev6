@@ -64,6 +64,9 @@ public final class Video {
     private static volatile long activeSession;
     private static long playerSession; // main looper only
     static boolean shown;
+    // Main looper only. requestUI, setRate and insertPlayQueueItem can arrive in any order.
+    private static Boolean pendingRate;
+    private static long pendingStream;
     static String currentUrl;
     /** where the phone's sound is: the picture follows it (Sync) */
     static final Sync sync = new Sync();
@@ -252,6 +255,7 @@ public final class Video {
         main.post(new Runnable() {
             @Override public void run() {
                 if (!current(owner)) return;
+                pendingRate = null;
                 if (player == null && !shown && currentUrl == null && !retrying) return;
                 tellPhonePaused(reason);
                 stop(reason);
@@ -276,6 +280,10 @@ public final class Video {
             insert(m);
         } else if ("setRate".equals(type)) {
             double rate = number(m.get("rate"), 0);
+            if (player == null || !shown) {
+                pendingRate = rate > 0;
+                pendingStream = sid;
+            }
             want(rate > 0);
         } else if ("seek".equals(type)) {
             Long ms = cmMillis(m.get("time"));
@@ -290,21 +298,31 @@ public final class Video {
         if ("request".equals(m.get("kind"))) send(answer(m));
     }
 
+    // Keep an explicit pause through the first show, even when the player was created off screen.
+    static boolean startRequested() {
+        boolean play = pendingRate != null && pendingStream == streamId ? pendingRate : shown;
+        if (shown || pendingStream != streamId) pendingRate = null;
+        return play;
+    }
+
     static void insert(Map<?, ?> m) {
         Object item = m.get("item");
-        if (!(item instanceof Map)) return;
+        if (!(item instanceof Map)) {
+            itemUuid = null;
+            rejectItem(ERROR_INCOMPATIBLE_ASSET, "The app didn't send a playable video.");
+            return;
+        }
         Map<?, ?> it = (Map<?, ?>) item;
         itemUuid = it.get("uuid");
         Object loc = it.get("Content-Location");
         String url = loc instanceof String ? (String) loc : null;
         if (url == null || !(url.startsWith("http://") || url.startsWith("https://"))) {
-            log("video: item has no supported http(s) URL, can't play it");
-            send(error(ERROR_INCOMPATIBLE_ASSET));
+            rejectItem(ERROR_INCOMPATIBLE_ASSET, "The app didn't provide a supported video link.");
             return;
         }
         PhoneProxy proxy = proxy();
         if (proxy == null) {
-            send(error(ERROR_NETWORK));
+            rejectItem(ERROR_NETWORK, "The iPhone video connection is unavailable.");
             return;
         }
         long startMs = 0;
@@ -366,10 +384,12 @@ public final class Video {
         player.addListener(listener);
         player.addAnalyticsListener(steps);
         player.setMediaSource(source, startMs);
-        player.setPlayWhenReady(false);
-        player.prepare();
         currentUrl = url;
         if (surface != null) player.setVideoSurfaceView(surface);
+        boolean play = startRequested();
+        player.setPlayWhenReady(play);
+        player.prepare();
+        log("video: item prepared, screen=" + shown + " playRequested=" + play);
         log("video: playing " + host(url) + " (" + (progressive ? "progressive" : "HLS") + ", from " + startMs / 1000 + " s) through the phone");
     }
 
@@ -552,6 +572,10 @@ public final class Video {
                 return;
             }
             retrying = false;
+            if (e.errorCode == PlaybackException.ERROR_CODE_DRM_SCHEME_UNSUPPORTED) {
+                unsupportedProtection();
+                return;
+            }
             int code = e.errorCode >= 2000 && e.errorCode < 3000 ? ERROR_NETWORK
                     : e.errorCode >= 4000 && e.errorCode < 5000 ? ERROR_DECODER : ERROR_INCOMPATIBLE_ASSET;
             if (e.errorCode >= 6000 && e.errorCode < 7000) code = ERROR_INCOMPATIBLE_ASSET;   // DRM (FairPlay)
@@ -599,6 +623,39 @@ public final class Video {
             controls.setSubtitle(b);
         }
     };
+
+    private static final String PROTECTED = "This protected video can't play on the EV6 display.";
+
+    private static void notifyFailure(String message) {
+        log("video: " + message);
+        if (context == null || !current(playerSession) || !parkAllowed()) return;
+        try {
+            android.widget.Toast.makeText(context, message, android.widget.Toast.LENGTH_LONG).show();
+        } catch (RuntimeException unavailable) {
+            log("video: playback notice unavailable");
+        }
+    }
+
+    private static void rejectItem(int code, String message) {
+        notifyFailure(message);
+        send(error(code));
+        tellPhonePaused("item rejected");
+        stop("item rejected");
+    }
+
+    static void unsupportedProtection() {
+        final long owner = playerSession;
+        final ExoPlayer failed = player;
+        if (failed == null || !current(owner)) return;
+        notifyFailure(PROTECTED);
+        send(error(ERROR_INCOMPATIBLE_ASSET));
+        tellPhonePaused("unsupported content protection");
+        // ExoPlayer is still dispatching the failure. Release outside its callback, and only
+        // if the same player still owns the screen when this task runs.
+        main.post(() -> {
+            if (current(owner) && player == failed) stop("unsupported content protection");
+        });
+    }
 
     // ---- answers ----
 
@@ -752,7 +809,7 @@ public final class Video {
                 player.seekToDefaultPosition();
                 player.prepare();
             }
-            want(true);
+            want(startRequested());
             VideoSize s = player.getVideoSize();
             if (s.width > 0) layoutSurface(s.width, s.height, s.pixelWidthHeightRatio);
         }
@@ -824,6 +881,7 @@ public final class Video {
         s.loading = state == Player.STATE_BUFFERING || (state == Player.STATE_IDLE && player.getPlayerError() == null);
         PlaybackException e = player.getPlayerError();
         if (retrying) s.loading = true;
+        else if (e != null && e.errorCode == PlaybackException.ERROR_CODE_DRM_SCHEME_UNSUPPORTED) s.error = PROTECTED;
         else if (e != null) s.error = e.errorCode >= 4000 && e.errorCode < 5000 ? "This head unit can't decode this video"
                 : e.errorCode >= 2000 && e.errorCode < 3000 ? "Can't load the video through the phone" : "Can't play this video";
         int[] text = textTracks();
@@ -1237,6 +1295,7 @@ public final class Video {
 
     /** back to CarPlay: video paused, window hidden, the screen given back */
     static void hide(String why) {
+        pendingRate = null;
         if (main != null) main.removeCallbacks(watchScreen);
         // paused while playing: the phone hears "paused" from onIsPlayingChanged. Not playing (loading, an
         // error): nothing changes there, so the phone is told here, or its sound would play on
@@ -1258,6 +1317,7 @@ public final class Video {
     }
 
     static void stop(String why) {
+        pendingRate = null;
         release();
         sync.reset();
         retrying = false;

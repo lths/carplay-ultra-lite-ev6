@@ -111,32 +111,72 @@ def main():
         public = Path(str(args.key) + ".pub")
         if pinned.exists() and pinned.read_bytes() != public.read_bytes():
             raise SystemExit("author key differs from signing/author.pub; use the original key for updates")
-        run("java", "-cp", engine, "hmgapi.engine.Signing", "sign", package, args.key)
-        run("java", "-cp", engine, "hmgapi.engine.Signing", "verify", package)
-        name = metadata["id"] + "-" + metadata["version"]
-        mod_zip = output / (name + ".zip")
-        archive(package, mod_zip)
-        usb = work / "usb"
-        updates = usb / "HMGAPI/updates"
-        updates.mkdir(parents=True)
-        shutil.copy2(mod_zip, updates / mod_zip.name)
-        for folder in metadata.get("usb", []):
-            export = usb / folder
-            export.mkdir(parents=True)
-            (export / "README.txt").write_text("Keep this folder at the USB stick root for the mod's diagnostic exports.\n")
-        if args.kind == "mod":
-            shutil.copy2(ROOT / "docs/INSTALL-EV6.md", usb / "README.md")
-            for document_name in ("EV6-CONTROLS-CHECKLIST.md", "HMG-UPGRADE.md"):
-                shutil.copy2(ROOT / "docs" / document_name, usb / document_name)
-        usb_zip = output / (name + "-usb.zip")
-        archive(usb, usb_zip)
-        shutil.copy2(public, output / "author.pub")
-        if args.kind == "check":
-            shutil.copy2(jar, ROOT / "check/cp-climate-check.jar")
-        sums = "".join(hashlib.sha256(p.read_bytes()).hexdigest() + "  " + p.name + "\n" for p in (mod_zip, usb_zip))
-        (output / "SHA256SUMS").write_text(sums)
-        print(sums, end="")
-        print("USB package:", usb_zip)
+        def release(package, output, wired=False):
+            output.mkdir(parents=True, exist_ok=True)
+            run("java", "-cp", engine, "hmgapi.engine.Signing", "sign", package, args.key)
+            run("java", "-cp", engine, "hmgapi.engine.Signing", "verify", package)
+            name = metadata["id"] + "-" + metadata["version"]
+            mod_zip = output / (name + ".zip")
+            archive(package, mod_zip)
+            usb = work / ("usb-wired" if wired else "usb")
+            updates = usb / "HMGAPI/updates"
+            updates.mkdir(parents=True)
+            shutil.copy2(mod_zip, updates / mod_zip.name)
+            for folder in metadata.get("usb", []):
+                export = usb / folder
+                export.mkdir(parents=True)
+                (export / "README.txt").write_text("Keep this folder at the USB stick root for the mod's diagnostic exports.\n")
+            if args.kind == "mod":
+                shutil.copy2(ROOT / "docs/INSTALL-EV6.md", usb / "README.md")
+                if wired:
+                    guide = usb / "README.md"
+                    instructions = guide.read_text().split("## Wired setup", 1)[1]
+                    guide.write_text("# EV6 wired-only update " + metadata["version"] + "\n\n"
+                                     "Requires HMG-API 1.1.0-rc.1 or later and EV6 CVEV USA 260507.\n\n"
+                                     "## Wired setup" + instructions)
+                for document_name in ("EV6-CONTROLS-CHECKLIST.md", "HMG-UPGRADE.md"):
+                    shutil.copy2(ROOT / "docs" / document_name, usb / document_name)
+            usb_zip = output / (name + ("-wired-usb.zip" if wired else "-usb.zip"))
+            archive(usb, usb_zip)
+            shutil.copy2(public, output / "author.pub")
+            if args.kind == "check":
+                shutil.copy2(jar, ROOT / "check/cp-climate-check.jar")
+            sums = "".join(hashlib.sha256(p.read_bytes()).hexdigest() + "  " + p.name + "\n" for p in (mod_zip, usb_zip))
+            (output / "SHA256SUMS").write_text(sums)
+            print(sums, end="")
+            print("USB package:", usb_zip)
+
+        if args.kind == "mod" and (ROOT / "wired/lib/libcpultheme.so").is_file():
+            wired = work / "wired"
+            shutil.copytree(package, wired)
+            shutil.copy2(ROOT / "wired/UNIVERSAL-NOTICE.md", wired)
+            for path, expected in {
+                "lib/libcpultheme.so": "b5235cb8424327256d95c6dd39de774945de4a331ce09274bed07570fa6a7585",
+                "recipes/cp-climate-theme-fc7.recipe": "9949352992a66e935fcd5956e66513fc684452a43c5d7be7e82df042a50e8bdf",
+            }.items():
+                (wired / path).parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(ROOT / "wired" / path, wired / path)
+                if hashlib.sha256((wired / path).read_bytes()).hexdigest() != expected:
+                    raise ValueError("unexpected Universal 1.1.2 theme component: " + path)
+            manifest = json.loads((wired / "mod.json").read_text())
+            manifest["hooks"]["native"]["libiap2session.so"] = ["recipes/cp-climate-theme-fc7.recipe"]
+            manifest.pop("requires")
+            manifest["name"] += " (wired)"
+            (wired / "mod.json").write_text(json.dumps(manifest, indent=2) + "\n")
+            settings = json.loads((wired / "settings.json").read_text())
+            settings["settings"] = [s for s in settings["settings"] if s["key"] != "shared_carplay_theme"]
+            settings["settings"].insert(2, json.loads((ROOT / "wired/theme.json").read_text()))
+            for item in settings["settings"]:
+                if item["key"] == "wired_carplay":
+                    item["default"] = True
+                if item["key"] == "carplay_ultra":
+                    item["description"] = "Enable the Ultra layout and climate panels. For standalone USB use, also turn on the standalone theme. Restart and re-pair after changes."
+            (wired / "settings.json").write_text(json.dumps(settings, indent=2) + "\n")
+            (wired / "wired-only").write_text("No Wireless service dependency.\n")
+            release(wired, output / "wired", True)
+        elif args.kind == "mod":
+            print("Skipping standalone wired package. Optional wired/lib/libcpultheme.so is absent.")
+        release(package, output)
 
 
 if __name__ == "__main__":

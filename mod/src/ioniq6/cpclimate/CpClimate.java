@@ -33,7 +33,7 @@ public final class CpClimate extends ModEntry {
     /** left in DiPO's files folder at each CarPlay session when adb_keepalive is on; svc/helper.sh acts on it */
     static final String ADB_REQUEST = "cpc-adb-req";
     /** shown on the Vehicle page; keep in step with mod.json */
-    static final String VERSION = "1.3.3-ev6.18";
+    static final String VERSION = "1.3.3-ev6.22";
     static final String GUARD_FILE = "cp-climate-guard";
     static final int GUARD_STARTS = 2;
     static final long GUARD_MS = 10 * 60 * 1000L;
@@ -72,12 +72,22 @@ public final class CpClimate extends ModEntry {
 
     @Override
     public void appLoaded(ModContext m, LoadedApp app) {
+        if ("com.tcc.iap2server".equals(app.packageName)) {
+            ThemeNative.install(m, app);
+            return;
+        }
         IntakeLearning.appLoaded(m, app);
         StockTrace.install(m, app);
         ClimatePopup.install(m, app);
         CarPlayCallPopup.install(m, app);
         if (!DIPO.equals(app.packageName)) return;
         mod = m;
+        String receiver = ModContext.md5("/system/lib/libCarPlayCore.so");
+        m.log("VEH receiver=" + receiver + " wired=" + m.settingBoolean("wired_carplay", false));
+        if (!"d3a47296437df56fb1ffc7ac3dfca4cb".equals(receiver)) {
+            m.log("VEH receiver patch withheld: unverified CarPlayCore build");
+            return;
+        }
         final android.content.Context context = app.context;
         final VideoContext video = new VideoContext(new VideoContext.Clock() {
             @Override public long now() { return android.os.SystemClock.elapsedRealtime(); }
@@ -92,10 +102,12 @@ public final class CpClimate extends ModEntry {
         });
         File dir = app.context != null ? app.context.getFilesDir() : new File("/data/data/" + DIPO + "/files");
         final File filesDir = dir;
+        clearExperiments(dir, m::log);
         new File(dir, ProjectionFeedback.VOLUME).delete();
         final File climateFeedback = new File(dir, ProjectionFeedback.CLIMATE);
         climateFeedback.delete();
         final VsChannel[] lanes = new VsChannel[2];
+        final Projection projection = new Projection(video, filesDir, lanes, m::log);
         guard = new File(dir, GUARD_FILE);
         List<Long> starts = recentStarts();
         if (starts.size() >= GUARD_STARTS) {
@@ -105,7 +117,9 @@ public final class CpClimate extends ModEntry {
             starts.add(System.currentTimeMillis());
             save(starts);
             boolean ultra = m.settingBoolean("carplay_ultra", true)
-                    && (!m.settingBoolean("shared_carplay_theme", false) || sharedTheme.registered());
+                    && (!ThemeNative.shared(m) || sharedTheme.registered());
+            m.log("VEH Ultra=" + ultra + " theme=" + (sharedTheme.registered() ? "Wireless shared"
+                    : ThemeNative.shared(m) ? "shared unavailable" : ThemeNative.standalone(m) ? "standalone requested" : "external provider expected"));
             writeSize(dir, "100");
             writeDock(dir, "side".equals(m.settingString("dock_position", "bottom")) ? "2" : "1");
             writeVersion(dir, "950");                             // receiver version 950.7.1 in /info
@@ -118,11 +132,16 @@ public final class CpClimate extends ModEntry {
             VehicleState.variant = ultra ? "DBX" : "";            // the theme's vehicle (Aston Martin DBX)
             boolean uiSync = ultra;                               // the theme's layouts, palettes and wallpapers
             writeFlag(dir, "cpc-uisync", uiSync, "uiSync (CarPlay theme layouts and palettes)");
-            writeFeatures(dir, ultra ? "livi_all" : "off");
+            String profile = "livi_nonaudio".equals(m.settingString("audio_profile", "livi_all")) ? "livi_nonaudio" : "livi_all";
+            writeFeatures(dir, ultra ? profile : "off");
             writeFlag(dir, "cpc-xfeat", ultra, "/info enhancedRequestCarUI");
             int extraBits = m.settingBoolean("video_playback", false) ? 1 : 0;
+            VehicleDescription.vehicle = VehicleModel.current();
+            VehicleDescription.rearTemperature = m.settingBoolean("rear_temperature", false);
+            VehicleDescription.passengerVents = "passenger".equals(m.settingString("vent_card", "driver"));
+            ClimateMap.restoreFan = m.settingBoolean("restore_manual_fan", false);
             VehicleDescription.seatCooling = m.settingBoolean("native_seat_cooling", true);
-            VehicleDescription.wheelHeat = m.settingBoolean("native_wheel_heat", true);
+            CarClimate.useUsm = "usm".equals(m.settingString("wheel_backend", "vr"));
             if (!clearVideoParameters(dir)) {
                 extraBits = 0;
                 m.log("VIDEO playback disabled after startup cleanup failed");
@@ -170,15 +189,27 @@ public final class CpClimate extends ModEntry {
                     m.error("vehicle page left out", t);
                 }
             }
+            if (m.settingBoolean("dynamic_listeners", false)) CarClimate.resolveListeners(log);
+            boolean automatic = m.settingBoolean("automatic_trim", true);
+            boolean rear = m.settingBoolean("rear_seat_heat", false);
+            boolean wheel = m.settingBoolean("native_wheel_heat", true);
+            VehicleDescription.Trim trim = CarClimate.inspectTrim(automatic, rear, wheel, log);
+            trim.publish();
             if (!writeVspi(dir, log)) {
                 m.error("matching CarPlay description could not be written; receiver patch withheld", null);
                 return;
             }
+            if (!SessionStreams.clearAtStartup(dir)) {
+                m.error("stale stream credentials could not be removed, receiver patch withheld", null);
+                return;
+            }
+            if (m.settingBoolean("native_room", false)) NativeRoom.install(m);
             m.nativePatch(app, "libCarPlayCore.so");
             for (VsChannel ch : lanes) ch.start();
+            if (trim.pending) projection.retryTrim(automatic, rear, wheel);
             // M4: the car's climate on CarPlay both ways (CarClimate reads it and sends the phone's changes)
             CarClimate.rearDefrost = m.settingBoolean("rear_defrost", true);
-            CarClimate car = new CarClimate(state, lanes, log, dir, app.context);
+            CarClimate car = new CarClimate(state, lanes, log, dir, app.context, video);
             if (m.settingBoolean("carplay_no_climate_popup", false)) car.popupFeedback = climateFeedback;
             VsChannel.car = car;
             car.start();
@@ -189,7 +220,7 @@ public final class CpClimate extends ModEntry {
                 audio.start();
             }
             // the Ultra experiment: the virtual cluster's video goes here and is thrown away
-            if (ultra) new ClusterSink(log).start();
+            if (ultra) new ClusterSink(log, lanes[0].streams).start();
             VideoUi.out = log;
             VideoUi.enabled = (extraBits & 1) != 0;
             if (VideoUi.enabled) {
@@ -198,7 +229,7 @@ public final class CpClimate extends ModEntry {
                 writeNumber(dir, "cpc-video-nosync", m.settingBoolean("video_sync", true) ? 0 : 1, "video synchronization");
                 ParkedVideo park = new ParkedVideo(log);
                 park.start();
-                new ClusterSink(log, 7134, "videoPlayback").start();
+                new ClusterSink(log, lanes[0].streams, 7134, "videoPlayback").start();
                 new VideoStreamSink(dir, log, 4, 7138).start();
                 new VideoStreamSink(dir, log, 5, 7139).start();
                 new VideoMessages(log).start();
@@ -215,9 +246,8 @@ public final class CpClimate extends ModEntry {
             }
             // the uiSync experiment: the theme's layout/palette channel, answered by UiSync
             // the car asks for no layout, so the phone keeps what was picked on its Themes page
-            if (uiSync) new UiSyncChannel(dir, log, UiSync.layout("off")).start();
+            if (uiSync) new UiSyncChannel(dir, log, UiSync.layout("off"), lanes[0].streams).start();
         }
-        final Projection projection = new Projection(video, filesDir, lanes, m::log);
         m.hook(app.classLoader, "dipo.carplay.session_started", new MethodHook() {
             @Override
             protected void afterHookedMethod(Param p) {
@@ -228,7 +258,7 @@ public final class CpClimate extends ModEntry {
                 // test aid (setting adb_keepalive): CarPlay connecting takes the USB port from adb; the root
                 // service (svc/helper.sh) switches it back a few seconds after this request
                 try {
-                    if (mod.settingBoolean("adb_keepalive", false)) new java.io.FileOutputStream(new File(filesDir, ADB_REQUEST)).close();
+                    if (!mod.settingBoolean("wired_carplay", false) && mod.settingBoolean("adb_keepalive", false)) new java.io.FileOutputStream(new File(filesDir, ADB_REQUEST)).close();
                 } catch (Throwable t) {
                     mod.log("adb keepalive request not written: " + t);
                 }
@@ -310,6 +340,14 @@ public final class CpClimate extends ModEntry {
         m.log("M4 in " + app.processName + " (guard " + guard + ", " + starts.size() + " recent start(s))");
     }
 
+    static void clearExperiments(File dir, VsChannel.Log log) {
+        for (String name : new String[] { "native-noplace", "native-noplace2", "ddp", "hubmap", "alt-off",
+                "alt-w", "alt-h", "alt-fps", "main-fps", "clustermap", "zoom", "hub-111" }) {
+            File file = new File(dir, "cpc-" + name);
+            if (file.isFile() && !file.delete()) log.log("VEH stale setting retained: " + name);
+        }
+    }
+
     static boolean writeVspi(File dir, VsChannel.Log log) {
         File target = new File(dir, "cpc-vspi.bplist"), temporary = new File(dir, "cpc-vspi.bplist.tmp");
         try {
@@ -321,7 +359,7 @@ public final class CpClimate extends ModEntry {
             log.log("VEH complete connection description written: " + bytes.length + " B");
             return true;
         } catch (Throwable t) {
-            temporary.delete(); target.delete();
+            temporary.delete();
             log.log("VEH connection description unavailable: " + t.getClass().getSimpleName());
             return false;
         }
@@ -344,6 +382,31 @@ public final class CpClimate extends ModEntry {
             this.dir = dir;
             this.lanes = lanes;
             this.log = log;
+        }
+
+        private Runnable deferredTrim;
+
+        void retryTrim(boolean automatic, boolean rear, boolean wheel) {
+            Thread worker = new Thread(() -> {
+                for (int attempt = 0; attempt < 10; attempt++) {
+                    try { Thread.sleep(2000); } catch (InterruptedException stop) { return; }
+                    // Never hold projection or session locks across Binder calls.
+                    VehicleDescription.Trim next = CarClimate.inspectTrim(automatic, rear, wheel, log);
+                    synchronized (this) {
+                        synchronized (lanes[0].state) {
+                            if (current != null || lanes[0].state[0] != null || lanes[0].connecting() || lanes[1].connecting()) {
+                                deferredTrim = () -> retryTrim(automatic, rear, wheel);
+                                log.log("CAR trim refresh deferred until disconnect");
+                                return;
+                            }
+                            if (next.replace(() -> writeVspi(dir, log)) && !next.pending) return;
+                        }
+                    }
+                }
+                log.log("CAR trim retry window ended");
+            }, "cp-trim");
+            worker.setDaemon(true);
+            worker.start();
         }
 
         synchronized boolean start(Object service, boolean home) {
@@ -382,6 +445,11 @@ public final class CpClimate extends ModEntry {
             if (lanes[0] != null) lanes[0].endSession();
             new File(dir, ProjectionFeedback.CLIMATE).delete();
             if (CarAudio.instance != null) CarAudio.instance.projectionEnded();
+            if (deferredTrim != null) {
+                Runnable refresh = deferredTrim;
+                deferredTrim = null;
+                refresh.run();
+            }
             return ended;
         }
     }

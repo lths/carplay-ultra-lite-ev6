@@ -11,7 +11,7 @@ final class RearSeatHeat {
 
     private static final class Side {
         final String id, label;
-        final int option, state, setter;
+        final int option, state, setter, usmOption, usmState;
 
         Side(String side, String bcm) {
             id = "rear_" + side;
@@ -19,14 +19,32 @@ final class RearSeatHeat {
             String usm = Character.toUpperCase(side.charAt(0)) + side.substring(1);
             option = CarApi.code(CarApi.BCM, "get" + bcm + "SeatHeatOption", "()I");
             state = CarApi.code(CarApi.BCM, "get" + bcm + "SeatHeatState", "()I");
+            usmOption = CarApi.code(CarApi.USM, "getRearSeatHeat_" + usm + "Option", "()I");
+            usmState = CarApi.code(CarApi.USM, "getRearSeatHeat_" + usm + "State", "()I");
             setter = CarApi.code(CarApi.USM, "setRearSeatHeat" + usm + "Step", "(I)V");
         }
 
         int liveStep() throws Exception {
             IBinder body = CarClimate.service(CarClimate.BCM);
-            if (setter < 0 || CarClimate.readInt(body, CarApi.BCM, option) != TWO_STEP) return -1;
-            return CarClimate.readInt(body, CarApi.BCM, state);
+            if (setter < 0) return -1;
+            int installed = CarClimate.readInt(body, CarApi.BCM, option);
+            if (installed == -1 && usmOption >= 0)
+                installed = CarClimate.seat(CarClimate.service(CarClimate.USM), usmOption);
+            if (installed != TWO_STEP) return -1;
+            int raw = CarClimate.readInt(body, CarApi.BCM, state);
+            return raw == -1 && usmState >= 0 ? CarClimate.seat(CarClimate.service(CarClimate.USM), usmState) : raw;
         }
+    }
+
+    static int readStep(int side) {
+        try { return SIDES[side].liveStep(); }
+        catch (Exception unavailable) { return -1; }
+    }
+
+    static int detected() {
+        int mask = 0;
+        for (int i = 0; i < SIDES.length; i++) if (ClimateMap.rearLevel(readStep(i)) >= 0) mask |= 1 << i;
+        return mask;
     }
 
     static void describe(VehiclePage page, String section) {
@@ -57,31 +75,43 @@ final class RearSeatHeat {
         }
     }
 
+    interface Active { boolean current(); }
+
     static void press(String id, VsChannel.Log out, VideoContext video, long session) throws Exception {
         for (Side side : SIDES) {
             int step = id.equals(side.id + "_heat_low") ? LOW : id.equals(side.id + "_heat_high") ? HIGH
                     : id.equals(side.id + "_heat_off") ? OFF : -1;
-            if (step < 0) continue;
-            int current = side.liveStep();
-            if (current != OFF && current != LOW && current != HIGH) {
-                out.log("CAR " + id + " withheld: two-step heater or live state unavailable");
-                return;
-            }
-            if (current == step) return;
-            IBinder usm = CarClimate.service(CarClimate.USM);
-            if (usm == null || video.sessionId() != session) return;
-            Parcel data = Parcel.obtain(), reply = Parcel.obtain();
-            try {
-                data.writeInterfaceToken(CarClimate.USM_IFACE);
-                data.writeInt(step);
-                if (!usm.transact(side.setter, data, reply, 0)) throw new IllegalStateException("USM rejected rear seat heat");
-                reply.readException();
-                out.log("CAR " + id + " requested");
-            } finally {
-                data.recycle();
-                reply.recycle();
-            }
-            return;
+            if (step >= 0) request(side, step, out, () -> session != 0 && video.sessionId() == session);
+        }
+    }
+
+    static boolean nativeRequest(int index, int step, VsChannel.Log out, Active active) throws Exception {
+        return index >= 0 && index < SIDES.length && VehicleDescription.rear(index)
+                && request(SIDES[index], step, out, active);
+    }
+
+    private static boolean request(Side side, int step, VsChannel.Log out, Active active) throws Exception {
+        if (ClimateMap.rearLevel(step) < 0 || !active.current()) return false;
+        int current = side.liveStep();
+        if (ClimateMap.rearLevel(current) < 0) {
+            out.log("CAR " + side.id + " withheld: two-step heater or live state unavailable");
+            return false;
+        }
+        if (current == step) return false;
+        IBinder usm = CarClimate.service(CarClimate.USM);
+        if (usm == null) return false;
+        Parcel data = Parcel.obtain(), reply = Parcel.obtain();
+        try {
+            data.writeInterfaceToken(CarClimate.USM_IFACE);
+            data.writeInt(step);
+            if (!active.current()) return false;
+            if (!usm.transact(side.setter, data, reply, 0)) throw new IllegalStateException("USM rejected rear seat heat");
+            reply.readException();
+            out.log("CAR " + side.id + " heat requested " + status(step));
+            return true;
+        } finally {
+            data.recycle();
+            reply.recycle();
         }
     }
 }

@@ -44,7 +44,7 @@ final class ClimateMap {
         /** from the temperature callback: °C, °F and the display state, or NaN before the first one */
         float driverC = Float.NaN, passengerC = Float.NaN, passengerF = Float.NaN;
         int driverState = -1, passengerState = -1;
-        int driverSeat = -1, passengerSeat = -1;
+        int driverSeat = -1, passengerSeat = -1, rearLeft = -1, rearRight = -1;
         int wheel = -1;
         /** getDriverOnlyValue: 1 driver only, 0 off, -1 not read */
         int driverOnly = -1;
@@ -57,6 +57,8 @@ final class ClimateMap {
     static final int CELSIUS = 1;
     /** Last valid setpoints while HVAC was on; the off-state 17 C reading is not a setpoint. */
     static Double lastDriver, lastPassenger;
+    static volatile int manualFan;
+    static volatile boolean restoreFan;
 
     static Map<Long, Object> toCarPlay(Reading r) {
         Map<Long, Object> v = new LinkedHashMap<Long, Object>();
@@ -71,6 +73,7 @@ final class ClimateMap {
                 v.put(FAN_ON, level > 0);
             }
         }
+        if (r.on == 1 && r.auto == 0 && r.fan >= 2 && r.fan <= 9) manualFan = (int) fanLevel(r.fan);
         if (known(r.auto)) {
             v.put(AUTO_CLIMATE, r.auto == 1);
             v.put(FAN_AUTO, r.auto == 1);
@@ -89,6 +92,11 @@ final class ClimateMap {
                 : r.driverState == TEMP_NORMAL && known(r.driverC) ? Double.valueOf(temperature(r.driverC)) : null;
         if (r.on == 1 && driver != null) lastDriver = driver;
         if (driver != null) v.put(DRIVER_TARGET, driver);
+        if (VehicleDescription.rearTemperature) for (int i = 0; i < 2; i++) if (VehicleDescription.rear(i)) {
+            long id = VehicleDescription.rearPower(i);
+            if (known(r.on)) v.put(id, r.on == 1);
+            if (driver != null) v.put(id + 1, driver);
+        }
         if (known(r.sync) && known(r.passengerRaw)) {
             boolean synced = r.sync == 1;
             boolean zone = r.driverOnly >= 0 ? r.driverOnly == 0 : synced || r.passengerRaw != 0;
@@ -108,6 +116,8 @@ final class ClimateMap {
         }
         seat(v, r.driverSeat, DRIVER_SEAT_LEVEL, DRIVER_SEAT_ON);
         seat(v, r.passengerSeat, PASSENGER_SEAT_LEVEL, PASSENGER_SEAT_ON);
+        rearFeedback(v, 0, r.rearLeft);
+        rearFeedback(v, 1, r.rearRight);
         if (VehicleDescription.wheelHeat && (r.wheel == 0 || r.wheel == 1)) v.put(VehicleDescription.WHEEL_LEVEL, (long) r.wheel);
         return v;
     }
@@ -121,6 +131,7 @@ final class ClimateMap {
     static void vents(Map<Long, Object> v, int mode) {
         boolean upper, lower;
         switch (mode) {
+            case 6:
             case 0:
                 v.put(UPPER_AUTO, true);
                 v.put(LOWER_AUTO, true);
@@ -138,11 +149,21 @@ final class ClimateMap {
         v.put(LOWER_AUTO, false);
     }
 
+    static int rearLevel(int step) { return step == 2 ? 0 : step == 6 ? 1 : step == 8 ? 2 : -1; }
+
+    private static void rearFeedback(Map<Long, Object> v, int side, int raw) {
+        int level = rearLevel(raw);
+        if (!VehicleDescription.rear(side) || level < 0) return;
+        long id = side == 0 ? VehicleDescription.REAR_LEFT : VehicleDescription.REAR_RIGHT;
+        v.put(id, (long) level);
+        v.put(id + 1, level != 0);
+    }
+
     static void seat(Map<Long, Object> v, int state, long levelIid, long onIid) {
         long level;
         switch (state) {
             case 2: level = 0; break;
-            case 3: case 4: case 5: level = VehicleDescription.seatCooling ? coolingLevel(state) : 0; break;
+            case 3: case 4: case 5: level = VehicleDescription.cooling(levelIid) ? coolingLevel(state) : 0; break;
             case 6: level = 1; break;
             case 7: level = 2; break;
             case 8: level = 3; break;
@@ -177,7 +198,7 @@ final class ClimateMap {
      * a command: DATCService setVRClimateStatus(a, b, c), setFrontClimateControl(a, b), USMService a(b), or
      * the rear defroster on (a 1) or off (a 0), which CarClimate sends through VRService
      */
-    static final int VR = 0, FRONT = 1, SEAT = 2, REAR = 3, WHEEL = 4, INTAKE = 5;
+    static final int VR = 0, FRONT = 1, SEAT = 2, REAR = 3, WHEEL = 4, INTAKE = 5, REAR_SEAT = 6;
     static final int SET_DRIVER_SEAT = 0xd5, SET_PASSENGER_SEAT = 0xd6;
     static final int FRONT_DRIVER_ONLY = 24;
     static final int FAHRENHEIT = 2, FRONT_DRIVER_C = 28, FRONT_PASSENGER_C = 29, FRONT_PASSENGER_F = 31;
@@ -196,6 +217,7 @@ final class ClimateMap {
         @Override
         public String toString() {
             if (kind == REAR) return "rear(" + a + ")";
+            if (kind == REAR_SEAT) return "rearSeat(" + a + ", " + b + ")";
             if (kind == WHEEL) return "wheel(" + a + ")";
             if (kind == INTAKE) return "intake(" + (a == 1 ? "recirculate" : "fresh") + ")";
             return (kind == VR ? "vr" : kind == FRONT ? "front" : "seat") + "(" + a + ", " + b + (kind == VR ? ", " + c : "") + ")";
@@ -211,6 +233,7 @@ final class ClimateMap {
         boolean celsius = unit == CELSIUS;
         List<Command> out = new ArrayList<Command>();
         boolean vents = false;
+        boolean autoOff = false;
         for (Map.Entry<Long, Object> e : written.entrySet()) {
             long iid = e.getKey();
             Object v = e.getValue();
@@ -222,6 +245,7 @@ final class ClimateMap {
             } else if (iid == FAN_LEVEL && v instanceof Long) {
                 out.add(fan((Long) v));
             } else if ((iid == AUTO_CLIMATE || iid == FAN_AUTO) && v instanceof Boolean) {
+                if (Boolean.FALSE.equals(v)) autoOff = true;
                 out.add(new Command(VR, 8, (Boolean) v ? 1 : 0, 0));
             } else if (iid == COMPRESSOR && v instanceof Boolean) {
                 out.add(new Command(VR, 9, (Boolean) v ? 1 : 0, 0));
@@ -262,6 +286,11 @@ final class ClimateMap {
                 vents = true;
             }
         }
+        // Restore only on a deliberate, isolated AUTO-off gesture, never on boot or reconnect.
+        if (restoreFan && autoOff && written.size() == 1 && Boolean.TRUE.equals(now.get(HVAC_ON))
+                && manualFan >= 1 && manualFan <= 8) out.add(fan(manualFan));
+        rearWrite(out, written, now, 0, VehicleDescription.REAR_LEFT);
+        rearWrite(out, written, now, 1, VehicleDescription.REAR_RIGHT);
         seatWrite(out, written, now, DRIVER_SEAT_LEVEL, DRIVER_SEAT_ON, SET_DRIVER_SEAT);
         seatWrite(out, written, now, PASSENGER_SEAT_LEVEL, PASSENGER_SEAT_ON, SET_PASSENGER_SEAT);
         if (vents) {
@@ -269,6 +298,19 @@ final class ClimateMap {
             if (upper || lower) out.add(new Command(VR, 6, upper && lower ? 2 : upper ? 1 : 3, 0));
         }
         return out;
+    }
+
+    private static void rearWrite(List<Command> out, Map<Long, Object> written, Map<Long, Object> now, int side, long id) {
+        if (!VehicleDescription.rear(side)) return;
+        Object level = written.get(id), power = written.get(id + 1);
+        if (level == null && power == null) return;
+        if (Boolean.FALSE.equals(power) || Long.valueOf(0).equals(level)) {
+            out.add(new Command(REAR_SEAT, side, 2, 0));
+            return;
+        }
+        if (level == null && Boolean.TRUE.equals(power)) level = Math.max(1L, number(now.get(id), 1));
+        if (Long.valueOf(1).equals(level) || Long.valueOf(2).equals(level))
+            out.add(new Command(REAR_SEAT, side, Long.valueOf(1).equals(level) ? 6 : 8, 0));
     }
 
     /** Resolve one desired state per seat. A stale level in the same request must not undo an explicit OFF. */
@@ -306,14 +348,16 @@ final class ClimateMap {
 
     /** seat heat level 0-3 (or on/off, which turns on at the last level or low) as USMService's state */
     static Command seat(int code, boolean onOff, Object v, Object level) {
+        boolean cooling = VehicleDescription.cooling(code == SET_DRIVER_SEAT ? DRIVER_SEAT_LEVEL : PASSENGER_SEAT_LEVEL);
         long l;
         if (onOff) {
             if (!(v instanceof Boolean)) return null;
             long last = number(level, 1);
-            l = (Boolean) v ? (last != 0 && (last > 0 || VehicleDescription.seatCooling) ? last : 1) : 0;
+            l = (Boolean) v ? (last != 0 && (last > 0 || cooling) ? last : 1) : 0;
         } else {
             if (!(v instanceof Long)) return null;
-            l = Math.max(VehicleDescription.seatCooling ? -4 : 0, Math.min(3, (Long) v));
+            if (!cooling && (Long) v < 0) return null;
+            l = Math.max(cooling ? -4 : 0, Math.min(3, (Long) v));
         }
         if (l < 0) return new Command(SEAT, code, coolingState(l), 0);
         return new Command(SEAT, code, l == 0 ? 2 : (int) l + 5, 0);

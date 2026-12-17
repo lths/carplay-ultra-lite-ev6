@@ -95,9 +95,11 @@ public final class CarApi {
         return product != null && product.startsWith("CVEV.USA.") && product.endsWith(".260507");
     }
 
-    static String product() {
+    static String product() { return property("ro.build.product"); }
+
+    static String property(String key) {
         try { return (String) Class.forName("android.os.SystemProperties").getMethod("get", String.class)
-                .invoke(null, "ro.build.product"); }
+                .invoke(null, key); }
         catch (ReflectiveOperationException unavailable) { return ""; }
     }
 

@@ -21,8 +21,8 @@ final class CarClimate extends Thread implements VehicleState.Car {
     static final String DATC = "com.hkmc.micom.datc", DATC_IFACE = "com.hkmc.datc.IDATCService";
     static final String LISTENER_IFACE = "com.hkmc.datc.IDATCListener";
     static final String USM = "com.hkmc.micom.usm", USM_IFACE = "com.hkmc.usm.IUSMService";
-    /** DATCService listener call (valid because its fingerprint is checked before registering) */
-    static final int ON_TEMPERATURES = 0x1;
+    /** DATCService listener call (layout checked before registering) */
+    static int ON_TEMPERATURES = 0x1;
     static final int F_FAN = 5, F_MODE = 6, F_AUTO = 8, F_AC = 9, F_DEFROST = 10, F_INTAKE = 11, F_ON = 12;
     static final int F_DRIVER_F = 2, F_PASSENGER_RAW = 29, F_SYNC = 22;
     static final long PERIOD_MS = 1000;
@@ -30,9 +30,9 @@ final class CarClimate extends Thread implements VehicleState.Car {
     static final String BCM = "com.hkmc.micom.bcm", BCM_IFACE = "com.hkmc.bcm.IBCMService";
     static final String BCM_LISTENER_IFACE = "com.hkmc.bcm.IBCMListener";
     static final String VR_SERVICE = "com.hkmc.vr", VR_IFACE = "com.hkmc.vr.IVRService";
-    /** BCMService listener calls (valid because its fingerprint is checked before registering) */
-    static final int BCM_LAST_CALL = 0x37;
-    static final int ON_TELE_HEATING = 0x14, ON_DIGITAL_KEY_DATA = 0x25, ON_MODEM_INFO = 0x27;
+    /** BCMService listener calls (layout checked before registering) */
+    static int BCM_LAST_CALL = 0x37;
+    static int ON_TELE_HEATING = 0x14, ON_DIGITAL_KEY_DATA = 0x25, ON_MODEM_INFO = 0x27;
     static final int ON_DOORS = CarApi.code(BCM_LISTENER_IFACE, "onDoorAllStateChanged", "(IIIIIIIIII)V");
     /** the rear_defrost setting (CpClimate) */
     static volatile boolean rearDefrost;
@@ -54,10 +54,33 @@ final class CarClimate extends Thread implements VehicleState.Car {
     static final int txBodyPassengerSeat = CarApi.code(CarApi.BCM, "getAstSeatHeatState", "()I");
     static final int txDriverSeatOption = CarApi.code(CarApi.BCM, "getDrvSeatHeatOption", "()I");
     static final int txPassengerSeatOption = CarApi.code(CarApi.BCM, "getAstSeatHeatOption", "()I");
+    static final int txWheelOption = CarApi.code(CarApi.BCM, "getStrgWhlHeatingOpt", "()I");
     static final int txWheel = CarApi.code(CarApi.VR, "set_StrgWhlHeated_Cmd_AVN", "(I)V");
-    /** the listeners are answered by hand, so only when they are exactly the ones this was written for */
-    static final boolean datcListenerOk = CarApi.DATC_LISTENER_PRINT.equals(CarApi.fingerprint(CarApi.DATC_LISTENER));
-    static final boolean bcmListenerOk = CarApi.BCM_LISTENER_PRINT.equals(CarApi.fingerprint(CarApi.BCM_LISTENER));
+    /** the listeners are answered by hand, so prefer the original verified layouts */
+    static boolean datcListenerOk = CarApi.DATC_LISTENER_PRINT.equals(CarApi.fingerprint(CarApi.DATC_LISTENER));
+    static boolean bcmListenerOk = CarApi.BCM_LISTENER_PRINT.equals(CarApi.fingerprint(CarApi.BCM_LISTENER));
+    // Set once on the application thread, before creating either Binder callback.
+    static void resolveListeners(VsChannel.Log log) {
+        if (!datcListenerOk) {
+            ListenerLayout layout = ListenerLayout.resolve(LISTENER_IFACE, false);
+            if (layout != null) {
+                ON_TEMPERATURES = layout.temperatures;
+                datcListenerOk = true;
+            }
+        }
+        if (!bcmListenerOk) {
+            ListenerLayout layout = ListenerLayout.resolve(BCM_LISTENER_IFACE, true);
+            if (layout != null) {
+                ON_TELE_HEATING = layout.heating;
+                ON_DIGITAL_KEY_DATA = layout.digitalKey;
+                ON_MODEM_INFO = layout.modem;
+                BCM_LAST_CALL = layout.last;
+                bcmListenerOk = true;
+            }
+        }
+        log.log("CAR compatible listeners DATC=" + datcListenerOk + " BCM=" + bcmListenerOk);
+    }
+
     static final List<String> climateFlagMismatches = CarApi.climateFlagMismatches();
     static final boolean climateFlagsOk = climateFlagMismatches.isEmpty();
 
@@ -66,6 +89,42 @@ final class CarClimate extends Thread implements VehicleState.Car {
     final VsChannel.Log out;
     final File dir;
     final IntakeLearner intake;
+    private final ClimateMemory memory;
+    private final VideoContext projection;
+
+    static final int driverOptionUsm = CarApi.code(CarApi.USM, "getFrontSeatHeat_DrvOption", "()I");
+    static final int passengerOptionUsm = CarApi.code(CarApi.USM, "getFrontSeatHeat_AstOption", "()I");
+    static final int wheelOptionUsm = CarApi.code(CarApi.USM, "getSWRC_SteeringwheelHeatingOpt", "()I");
+    static final int wheelFirst = CarApi.code(CarApi.USM, "getSWRC_SteeringwheelHeatIndStep1", "()I");
+    static final int wheelSecond = CarApi.code(CarApi.USM, "getSWRC_SteeringwheelHeatIndStep2", "()I");
+    static final int wheelSwitch = CarApi.code(CarApi.USM, "setSWRC_SteeringwheelWarmerSet", "(I)V");
+    static boolean useUsm;
+
+    private static int frontOption(IBinder body, IBinder usm, boolean driver) {
+        int value = readInt(body, BCM_IFACE, driver ? txDriverSeatOption : txPassengerSeatOption);
+        return value == -1 ? seat(usm, driver ? driverOptionUsm : passengerOptionUsm) : value;
+    }
+
+    static VehicleDescription.Trim inspectTrim(boolean automatic, boolean rear, boolean wheelEnabled, VsChannel.Log log) {
+        int driver = -1, passenger = -1, wheel = -1;
+        if (automatic || useUsm) {
+            try {
+                IBinder body = service(BCM), usm = service(USM);
+                driver = frontOption(body, usm, true);
+                passenger = frontOption(body, usm, false);
+                wheel = useUsm ? seat(usm, wheelOptionUsm) : readInt(body, BCM_IFACE, txWheelOption);
+            } catch (Exception unavailable) { log.log("CAR trim options pending"); }
+        }
+        boolean ready = useUsm ? wheel == 1 && wheelSwitch > 0 && wheelFirst > 0 && wheelSecond > 0
+                : !automatic || VehicleDescription.wheelOption(wheel) && bcmListenerOk && txRegisterBcm > 0 && txWheel > 0;
+        int mask = rear ? RearSeatHeat.detected() : 0;
+        boolean pending = automatic && (driver < 0 || passenger < 0) || wheelEnabled && (automatic || useUsm) && wheel < 0
+                || rear && mask != 3;
+        log.log("CAR trim automatic=" + automatic + " frontOptions=" + driver + "/" + passenger
+                + " wheelOption=" + wheel + " rearMask=" + mask + " wheel=" + (wheelEnabled && ready));
+        return new VehicleDescription.Trim(VehicleDescription.frontOptions(automatic, driver, passenger),
+                mask, wheelEnabled && ready, pending);
+    }
     final String product = IntakeLearning.product();
     final int frontIntake = IntakeLearning.frontSelector();
     private volatile int intakeState = -1;
@@ -77,7 +136,7 @@ final class CarClimate extends Thread implements VehicleState.Car {
     private final Body body = new Body();
     private final Binder bodyToken = new Binder();
     private volatile IBinder bcm;
-    private boolean bodyTried;
+    private long retryBodyAt;
     private volatile int driverSeatState = -1, passengerSeatState = -1, driverSeatOption = -1, passengerSeatOption = -1;
     private volatile long seatReadAt;
     private String lastSeatFeedback;
@@ -173,13 +232,16 @@ final class CarClimate extends Thread implements VehicleState.Car {
         }
     }
 
-    CarClimate(VehicleState[] state, VsChannel[] lanes, VsChannel.Log out, File dir, android.content.Context context) {
+    CarClimate(VehicleState[] state, VsChannel[] lanes, VsChannel.Log out, File dir, android.content.Context context, VideoContext projection) {
         super("cp-climate-car");
         this.state = state;
         commands = new SessionCommandQueue<ClimateMap.Command>(state);
         this.lanes = lanes;
         this.out = out;
         this.dir = dir;
+        this.projection = projection;
+        memory = new ClimateMemory(dir);
+        memory.load();
         intake = new IntakeLearner(context, dir, out, new IntakeLearner.Session() {
             public boolean active() { return lanes[0].isOpen() || lanes[1].isOpen(); }
         });
@@ -210,7 +272,8 @@ final class CarClimate extends Thread implements VehicleState.Car {
     }
 
     void wheelHeat(VehicleState owner, boolean on) {
-        if (txWheel < 0 || (body.wheel != 0 && body.wheel != 1)) {
+        int live = wheelState();
+        if ((!useUsm && txWheel < 0) || (live != 0 && live != 1)) {
             out.log("CAR wheel heat withheld: method or live state unavailable");
             return;
         }
@@ -226,8 +289,9 @@ final class CarClimate extends Thread implements VehicleState.Car {
         Map<String, Object> values = new java.util.LinkedHashMap<String, Object>();
         values.put("driver_seat_status", ClimateMap.seatText(seatFeedbackFresh() ? driverSeatState : -1) + (driverSeatOption == 6 ? "" : " (ventilation unavailable)"));
         values.put("passenger_seat_status", ClimateMap.seatText(seatFeedbackFresh() ? passengerSeatState : -1) + (passengerSeatOption == 6 ? "" : " (ventilation unavailable)"));
-        values.put("wheel_heat_status", body.wheel == 0 ? "Off" : body.wheel == 1 ? "On" : "State unavailable (control withheld)");
-        if (body.wheel == 0 || body.wheel == 1) values.put("wheel_heat", body.wheel == 1);
+        int live = wheelState();
+        values.put("wheel_heat_status", live == 0 ? "Off" : live == 1 ? "On" : "State unavailable (control withheld)");
+        if (live == 0 || live == 1) values.put("wheel_heat", live == 1);
         values.put("intake_status", intakeState == 1 ? "Recirculating" : intakeState == 2 ? "Fresh air" : "State unavailable");
         values.put("fresh_air_setup", FreshAirProfile.read(dir, product, frontIntake) != null ? "Kia command learned"
                 : intake.status);
@@ -311,6 +375,11 @@ final class CarClimate extends Thread implements VehicleState.Car {
         }
         if (c.kind == ClimateMap.REAR) return pressRear(c.a, owner);
         if (c.kind == ClimateMap.WHEEL) return pressWheel(c.a, owner);
+        if (c.kind == ClimateMap.REAR_SEAT) {
+            long session = projection.sessionId();
+            return RearSeatHeat.nativeRequest(c.a, c.b, out, () -> session != 0 && projection.sessionId() == session
+                    && VsChannel.owns(state, owner) && (lanes[0].isOpen() || lanes[1].isOpen()));
+        }
         if (c.kind == ClimateMap.SEAT && (!seatFeedbackFresh()
                 || !ClimateMap.seatStateKnown(c.a == ClimateMap.SET_DRIVER_SEAT ? driverSeatState : passengerSeatState)))
             throw new IllegalStateException("seat command withheld until live body-controller feedback is known");
@@ -371,7 +440,41 @@ final class CarClimate extends Thread implements VehicleState.Car {
         if (vs != null) lanes[1].deliver(vs, vs.posted());
     }
 
+    private long nextSwitchAt;
+    private volatile int usmWheel = -1;
+    private int wheelState() { return useUsm ? usmWheel : body.wheel; }
+
+    private static int readWheel(IBinder usm) {
+        if (wheelSwitch <= 0 || seat(usm, wheelOptionUsm) != 1) return -1;
+        return VehicleDescription.wheelIndicator(seat(usm, wheelFirst), seat(usm, wheelSecond));
+    }
+
+    private static void switchWheel(IBinder usm, int pressed) throws Exception {
+        Parcel data = Parcel.obtain(), reply = Parcel.obtain();
+        try {
+            data.writeInterfaceToken(USM_IFACE);
+            data.writeInt(pressed);
+            if (!usm.transact(wheelSwitch, data, reply, 0)) throw new IllegalStateException("USM switch rejected");
+            reply.readException();
+        } finally { data.recycle(); reply.recycle(); }
+    }
+
     boolean pressWheel(int on, VehicleState owner) throws Exception {
+        if (useUsm) {
+            IBinder usm = service(USM);
+            if (!VehicleDescription.wheelChange(readWheel(usm), on) || !VsChannel.owns(state, owner)) return false;
+            long now = android.os.SystemClock.elapsedRealtime();
+            if (now < nextSwitchAt) return false;
+            nextSwitchAt = now + 8000;
+            try {
+                switchWheel(usm, 1);
+                Thread.sleep(200);
+            } finally {
+                // Always release the momentary switch, even after a disconnect or interruption.
+                switchWheel(usm, 0);
+            }
+            return true;
+        }
         if (txWheel < 0 || (on != 0 && on != 1)) throw new IllegalStateException("wheel heat unavailable");
         IBinder vr = service(VR_SERVICE);
         if (vr == null) throw new IllegalStateException("no " + VR_SERVICE);
@@ -380,6 +483,11 @@ final class CarClimate extends Thread implements VehicleState.Car {
             data.writeInterfaceToken(VR_IFACE);
             data.writeInt(on);
             if (!VsChannel.owns(state, owner)) return false;
+            IBinder registered = bcm;
+            if (registered == null || !registered.isBinderAlive() || !VehicleDescription.wheelChange(body.wheel, on)) {
+                out.log("CAR wheel heat withheld: state unknown or already at target");
+                return false;
+            }
             if (!vr.transact(txWheel, data, reply, 0)) throw new IllegalStateException("wheel transaction rejected");
             reply.readException();
             return true;
@@ -411,9 +519,17 @@ final class CarClimate extends Thread implements VehicleState.Car {
 
     /** Registers only the previously verified BCM listener, for rear-defrost, wheel and door feedback. */
     void watchBody() {
-        if (bodyTried) return;
-        bodyTried = true;
+        if (bcm != null && bcm.isBinderAlive()) return;
+        if (bcm != null) {
+            bcm = null;
+            body.wheel = body.defogger = -1;
+            body.doors = null;
+        }
+        long now = android.os.SystemClock.elapsedRealtime();
+        if (now < retryBodyAt) return;
+        retryBodyAt = now + 10000;
         if (!bcmListenerOk || txRegisterBcm < 0) {
+            retryBodyAt = Long.MAX_VALUE;
             out.log("CAR body listener left out: " + (bcmListenerOk ? "no registerBCMListener" : "IBCMListener differs from the one cp-climate answers")
                     + "; the rear window button still works, without the car's state");
             return;
@@ -451,6 +567,7 @@ final class CarClimate extends Thread implements VehicleState.Car {
                 ClimateMap.Reading r = read();
                 if (r == null) continue;
                 Map<Long, Object> values = ClimateMap.toCarPlay(r);
+                if (r.on == 1) memory.save();
                 String seen = values.toString();
                 if (!seen.equals(last)) {
                     out.log("CAR " + describe(r));
@@ -518,15 +635,18 @@ final class CarClimate extends Thread implements VehicleState.Car {
         int ud = seat(usm, txDriverSeat), up = seat(usm, txPassengerSeat);
         r.driverSeat = driverSeatState = ClimateMap.seatFeedback(bd, ud);
         r.passengerSeat = passengerSeatState = ClimateMap.seatFeedback(bp, up);
-        driverSeatOption = readInt(bodyService, BCM_IFACE, txDriverSeatOption);
-        passengerSeatOption = readInt(bodyService, BCM_IFACE, txPassengerSeatOption);
+        driverSeatOption = frontOption(bodyService, usm, true);
+        passengerSeatOption = frontOption(bodyService, usm, false);
+        if (useUsm) usmWheel = readWheel(usm);
+        if (VehicleDescription.rear(0)) r.rearLeft = RearSeatHeat.readStep(0);
+        if (VehicleDescription.rear(1)) r.rearRight = RearSeatHeat.readStep(1);
         seatReadAt = System.currentTimeMillis();
         String feedback = "BCM " + bd + "/" + bp + ", USM " + ud + "/" + up + ", options " + driverSeatOption + "/" + passengerSeatOption
-                + ", wheel " + body.wheel;
+                + ", wheel " + wheelState();
         if (!feedback.equals(lastSeatFeedback)) { out.log("CAR seat feedback " + feedback); lastSeatFeedback = feedback; }
-        if (rearDefrost || txWheel >= 0 || ON_DOORS >= IBinder.FIRST_CALL_TRANSACTION) {
+        if (rearDefrost || useUsm || txWheel >= 0 || ON_DOORS >= IBinder.FIRST_CALL_TRANSACTION) {
             watchBody();
-            r.wheel = body.wheel;
+            r.wheel = wheelState();
             if (rearDefrost) r.rearDefog = body.defogger;
         }
         return r;

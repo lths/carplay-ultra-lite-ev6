@@ -1,8 +1,14 @@
-# EV6 ev6.18 update and test
+# EV6 ev6.22 update and test
 
-For the owner's existing installation, use **cp-climate-1.3.3-ev6.18-usb.zip**.
-This build corrects conditioning service startup, decodes AC and DC charge targets and shortens the
-response to receiver errors. These changes still need a parked test on the target firmware.
+For the owner's existing installation, use **cp-climate-1.3.3-ev6.22-usb.zip**.
+Use the standard build for an existing Wireless installation. The separate wired variant uses the same
+mod ID and version. Install only one. The two builds target the 2024 EV6 CVEV USA 260507.
+This update fixes video startup when the iPhone sends Play or requests the screen before the video item.
+It also reports unsupported protection and returns to CarPlay if playback is rejected. Apple TV titles
+that require FairPlay remain unsupported. The ev6.21 USB, theme and climate features are included.
+It includes ev6.19’s filter for repeat requests for Kia’s active-call controls after answering in CarPlay.
+It includes the ev6.18 changes to conditioning service startup, charge targets and receiver recovery.
+These changes still need a parked test on the target firmware.
 Open **EV6 Dashboard** from
 **CarPlay → Vehicle → Head unit** or Kia's app menu.
 The dashboard's **Now Playing** card provides **Previous**, **Play**, **Pause** and **Next**.
@@ -18,23 +24,85 @@ To also update HMG-API and Wireless, use the separate staged **hmg-1.1.0-upgrade
 Keep **Shared CarPlay identity OFF** in Wireless while using the legacy themed-routing mod.
 The optional migration to EV Routing 0.5.2 and the shared theme is described in [HMG-UPGRADE.md](HMG-UPGRADE.md).
 
-## Update
+## Standard wireless update
 
 1. Confirm HMG-API is **1.1.0-rc.1 or later**. The new video observer hooks require that version.
 2. Unzip the update USB ZIP. Copy **HMGAPI** and **CarPlayUltraLite-Logs** to the USB stick root.
-3. In HMG-API, select **Check USB updates**, install **CarPlay Ultra-Lite 1.3.3-ev6.18**, apply and restart the unit.
+3. In HMG-API, select **Check USB updates**, install **CarPlay Ultra-Lite 1.3.3-ev6.22**, apply and restart the unit.
    Keep the working official wireless mod and the existing theme-enabled routing mod enabled.
 4. Keep **CarPlay Ultra** on in this mod and the matching **CarPlay theme** on in the routing mod.
 5. Reconnect CarPlay. Remove the installation USB stick while establishing wireless CarPlay.
    If CarPlay still shows or opens Apple's **Radio** app, or the Climate controls remain absent, forget the car
    on both the head unit and the iPhone (**Settings → General → CarPlay**, plus Bluetooth), then pair again to
    refresh the cached vehicle description.
-6. Check for **1.3.3-ev6.18** under CarPlay's **Vehicle → Head unit** section.
+6. Check for **1.3.3-ev6.22** under CarPlay's **Vehicle → Head unit** section.
+
+## Wired setup
+
+Use **cp-climate-1.3.3-ev6.22-wired-usb.zip** only for standalone USB CarPlay without Wireless.
+For USB alongside Wireless, keep the standard build and its existing theme provider, then enable
+**Wired CarPlay Ultra**. Both options require working stock wired CarPlay.
+
+1. Park the car. Check the HMG-API version and copy only your chosen archive’s **HMGAPI** and
+   **CarPlayUltraLite-Logs** folders to the USB stick root. Keep a copy of your previous build and settings.
+2. For standalone use, disable Wireless and any EV Routing identification provider. Install the wired
+   build via **Check USB updates**. Verify **CarPlay Ultra**, **Wired CarPlay Ultra** and **Standalone Ultra theme**
+   are on. Saved settings from an earlier installation may override defaults.
+3. For either wired configuration, the owner must add \`cp-climate\` to the \`overrides.allow_network\` list
+   in HMG-API’s \`hmgapi.json\`, preserving other entries. Review the network plan before applying.
+   Without approval HMG-API skips the USB rules. The rules cover TCP 7130–7135 on \`ncm+\` for the
+   vehicle and theme channels. Optional parked video over USB is outside this test.
+4. Apply and restart. Remove the installation stick and connect the iPhone by USB. USB ADB keepalive
+   is suppressed in wired mode. Verify the Vehicle page, climate feedback, theme, call handling and reconnect.
+   Re-pair if iOS cached an old layout. Check logs for \`VEH standalone theme armed\` on standalone installations.
+   If another provider is active or the stock iAP2 library differs, standalone registration is withheld.
+5. To return to wireless use, disable both wired options, remove this mod’s USB network approval if unused,
+   and restore the standard variant and previous provider settings. HMG-API may require removing the
+   same-version variant before installing the other. Save your settings first.
+
+## ev6.21 parked checks
+
+- Allow 20 seconds after startup for incomplete equipment readings. If already connected, disconnect
+  and let the detection retry before reconnecting. The layout stays fixed during an active session.
+- **Rear temperature indicators** needs rear heat detection. Confirm each detected side mirrors the
+  driver’s setpoint and has no independent temperature commands.
+- **Steering wheel heat control** defaults to EV6 VR and BCM. The experimental USM switch requires
+  a confirmed option and both feedback values. It reports on or off. Allow eight seconds between presses.
+- **Ultra feature profile** defaults to Full. After selecting Non-audio, check music, Siri, an incoming call
+  answered on the CarPlay touchscreen, and return to music. Restore Full if audio behavior changes.
+- Leave **Compatible climate callbacks** and **Receiver memory placement** off on a working receiver.
+  They are opt-in compatibility tests. Check the log for listener registration and receiver load results.
+
+## ev6.20 comfort and reconnect checks
+
+Use **HMG-API → Mods → CarPlay Ultra-Lite → Settings**. Apply and restart after changing these options.
+Leave your existing Wireless and theme provider settings in place. Verify each control while parked.
+
+| Setting | Default | What to check |
+|---|---|---|
+| Vent direction card | Driver side | Try Passenger side, reconnect, then check both upper and lower controls. Confirm AUTO and the wheel button remain accessible. |
+| Detect front comfort equipment | On | Check both front seat controls against Kia’s equipment. If an option was unavailable during startup, try a restart or turn detection off to use the manual layout. |
+| Rear seat heat in Climate and Vehicle | Off | Enable only for equipped seats. Check low, high and off separately on each side. Watch Kia’s feedback. |
+| Restore manual fan speed after AUTO | Off | If enabled, choose a manual speed with climate running. Turn AUTO on and then off using only the AUTO button in CarPlay. Check the blower returns to the previous manual speed. |
+
+Rear Climate controls require Kia to report a two-step heater and a known level at startup. Controls
+can appear on one side only. When a reading is missing, try **Vehicle → Comfort** once Kia has initialized.
+The iPhone decides which seat panels it displays. The mod checks live support again before sending.
+
+Set distinct temperatures, let them appear on CarPlay and turn climate off. After restarting the receiver,
+confirm the previous targets display while climate is off and that live readings take priority once it is on.
+The receiver stores only the latest temperature targets and manual fan speed in its private
+`cpc-climate-memory` file. Loading this file sends no vehicle commands.
+
+Disconnect and reconnect wireless CarPlay twice. Check for current climate readings, working controls
+and the selected theme after each reconnect. Confirm media audio and the incoming-call behavior below.
 
 ## Incoming calls
 
 1. While parked, connect wireless CarPlay, put it on screen and receive a test call. Confirm that the call
-   appears in CarPlay, then answer or decline it there. For an answered call, confirm both sides can hear.
+   appears in CarPlay, then answer on the CarPlay touchscreen. Check that CarPlay stays visible after
+   connection, that both sides can hear and that Kia’s mute and hang-up screen stays closed. Open Kia’s
+   phone controls manually and verify that they still work. End the call and test declining another call.
 2. Disconnect wireless CarPlay with Bluetooth still connected and receive another test call. Confirm Kia's
    call screen opens and the call can be answered there.
 3. While parked on a test call, disconnect wireless projection with Bluetooth still connected. If Kia takes over
@@ -44,7 +112,14 @@ The optional migration to EV Routing 0.5.2 and the shared theme is described in 
 4. If Kia still takes over during an active wireless CarPlay connection, collect the USB log just after the test.
    `CALLUI` lines record the decision without caller numbers or Bluetooth addresses. The setting is under
    **HMG-API → Mods → CarPlay Ultra-Lite → Settings** and takes effect after restarting the head unit.
-   Only DiPO controller value `1` confirms CarPlay ownership. This filter leaves audio routing unchanged.
+   Only DiPO controller value `1` confirms initial CarPlay ownership. This filter leaves audio routing unchanged.
+
+The Bluetooth app also retains recent screen decisions across restarts in its private files directory
+`/data/data/com.hkmc.bluetooth/files/`. Read `cpc-call-screen.log.1` (older) and `cpc-call-screen.log`
+(current) through the existing diagnostic connection if the USB log has rotated. Each is limited to 16 KiB.
+They contain timestamps, decision labels, screen categories and call-state flags. A `blocked active repeat`
+entry identifies a second automatic request after answer. A `tracking ended SHOW_KIA` entry indicates a
+confirmed handoff. Check for a subsequent fallback launch entry to see whether Kia was opened.
 
 ## Energy, trip and history
 
@@ -129,7 +204,7 @@ and `hmgapid service-log cp-climate helper` for startup errors.
 
 **CarPlay dock position** defaults to Bottom with climate bar. Side uses the edge and removes that climate bar.
 **Hide duplicate Kia climate pop-ups in CarPlay** defaults off. Enable it and restart to check on the EV6.
-**Rear seat heat in Vehicle** defaults off. Enable it to show low, high and off for each rear seat in **Vehicle → Comfort**.
+**Rear seat heat in Climate and Vehicle** defaults off. See the [comfort checks](#ev620-comfort-and-reconnect-checks).
 With CarPlay on screen, compare **Vehicle → Body** against Kia's displays. Unknown readings appear as a dash.
 
 The update uses the same private author key as ev6.1, UUID `51951394-274a-8d4b-8396-c831913a9a44`.
@@ -184,6 +259,22 @@ at their last valid settings, without turning the system back on. Use Kia's scre
    The virtual-cluster stream remains separate from the driver’s instrument display.
 
 ## Optional parked video
+
+### Wireless video check for ev6.22
+
+With the EV6 in Park, use Safari on the connected iPhone to play
+[Apple’s H.264/AAC Bip Bop sample](https://devstreaming-cdn.apple.com/videos/streaming/examples/bipbop_4x3/bipbop_4x3_variant.m3u8).
+Use the video player’s AirPlay button and select the car. Confirm both a moving picture and sound.
+If this works but a protected title fails, the two sources have different playback requirements.
+This build cannot play FairPlay-protected Apple TV movies or shows. A rejected protection scheme
+should give a short notice, pause the phone and release the screen. A source that supplies no playable
+link is reported separately. Try the sample again without reconnecting.
+
+If the sample also fails, export the USB diagnostics right after the test. Look for
+\`VIDEO Park feedback=1\`, \`item prepared\`, \`playRequested\`, \`first picture shown\` and any \`player error\`.
+An early proxy handshake error may be followed by a successful retry.
+
+### Setup
 
 Enable **AirPlay video while parked (experimental)** in the mod's HMG-API settings, apply and restart.
 Leave **Keep video picture with the phone audio** on initially. With the car in **P** and CarPlay connected, open a video app on the iPhone that

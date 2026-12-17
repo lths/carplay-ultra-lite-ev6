@@ -220,7 +220,7 @@ final class UiSync {
             shown.remove("data");
             return message.length + " B for " + frame.get("displayUUID") + ": " + shown + (cmd != null ? " command " + cmd : "");
         } catch (RuntimeException e) {
-            return message.length + " B " + IapChannel.hex(message, 0, Math.min(message.length, 64));
+            return message.length + " B (unreadable)";
         }
     }
 }

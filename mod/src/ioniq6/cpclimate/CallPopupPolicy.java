@@ -32,6 +32,24 @@ final class CallPopupPolicy {
                 && (handsFreeCall == INCOMING || handsFreeCall == WAITING);
     }
 
+    /** One incoming launch, from the ownership check through the end of the call. */
+    static final class Session {
+        final String phone;
+        final Watch watch = new Watch();
+        boolean confirmed;
+
+        Session(String phone) { this.phone = phone; }
+
+        // Kia's notification update can issue INCOMING_CALL again *after* the answer.
+        // Keep the original deadline or handover polls. A repeat must never reset either.
+        boolean repeat(boolean connected, String projected, String hfp, Integer call, boolean audioOff) {
+            if (!connected || !samePhone(phone, projected) || !samePhone(phone, hfp) || call == null)
+                return false;
+            if (call == ACTIVE) return confirmed || audioOff;
+            return !confirmed && audioOff && (call == INCOMING || call == WAITING);
+        }
+    }
+
     /** After suppression, require two consecutive losses while the same HFP call is still live. */
     static final class Watch {
         private int losses;

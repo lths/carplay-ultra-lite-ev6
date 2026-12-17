@@ -1,4 +1,8 @@
 #!/system/bin/sh
+if [ -n "$HMGAPI_MOD_DIR" ] && [ -f "$HMGAPI_MOD_DIR/lib/libcpultheme.so" ]; then
+    chmod 755 "$HMGAPI_MOD_DIR/lib"
+    chmod 644 "$HMGAPI_MOD_DIR/lib/libcpultheme.so"
+fi
 # CarPlay Ultra-Lite: what the Vehicle page needs root for. CarPlay's receiver (DiPO, uid system) can't read or
 # write other apps' files, so this service (root) does, once a second:
 # - the ambient light switch: "1" or "0" left in cpc-lights-req goes into Light Vibes' "enabled" setting, which

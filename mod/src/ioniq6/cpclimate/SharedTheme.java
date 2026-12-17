@@ -14,7 +14,14 @@ final class SharedTheme {
 
     synchronized void apply(ModContext mod, boolean enabled) {
         boolean want = enabled && mod.settingBoolean("carplay_ultra", true)
-                && mod.settingBoolean("shared_carplay_theme", false);
+                && ThemeNative.shared(mod);
+        if (want) {
+            String reason = ThemeNative.conflict(mod, true);
+            if (reason != null) {
+                mod.log("VEH shared theme withheld: " + reason);
+                want = false;
+            }
+        }
         if (want == registered) return;
         try {
             Object provider = mod.use("wireless-carplay-aa", "carplay-identification");

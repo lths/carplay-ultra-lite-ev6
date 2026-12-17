@@ -1,0 +1,8 @@
+{
+  "key": "theme_native",
+  "type": "toggle",
+  "default": true,
+  "title": "Standalone Ultra theme",
+  "description": "For wired use without another identity provider. Disable shared theme and any competing providers first. Restart and re-pair.",
+  "apply": "restart"
+}

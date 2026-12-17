@@ -22,10 +22,12 @@ final class UiSyncChannel extends Thread {
     final File dir;
     final VsChannel.Log out;
     final UiSync sync = new UiSync();
+    private final SessionStreams streams;
 
-    UiSyncChannel(File dir, VsChannel.Log out, UiSync.Layout layout) {
+    UiSyncChannel(File dir, VsChannel.Log out, UiSync.Layout layout, SessionStreams streams) {
         super("cp-climate-uisync");
         this.dir = dir;
+        this.streams = streams;
         this.out = out;
         sync.wanted = layout;
         setDaemon(true);
@@ -41,6 +43,7 @@ final class UiSyncChannel extends Thread {
                     + (sync.wanted == null ? "not requested" : sync.wanted.name + " " + sync.wanted.palette) + ")");
             while (true) {
                 final Socket sock = s.accept();
+                if (!streams.reserve(sock)) { VsChannel.close(sock); continue; }
                 new Thread("cp-climate-uisync-conn") {
                     @Override
                     public void run() {
@@ -54,10 +57,10 @@ final class UiSyncChannel extends Thread {
     }
 
     void serve(Socket sock) {
-        out.log("SYNC connection from " + sock.getRemoteSocketAddress());
         int logged = 0, packages = 0;
         try {
-            byte[] keys = IapChannel.readKeys(dir, KEYS);
+            if (!streams.awaitPhone(sock)) return;
+            byte[] keys = streams.takeKeys(dir, 3, sock);
             if (keys == null) {
                 out.log("SYNC no keys from the SETUP: closed");
                 return;
@@ -130,6 +133,7 @@ final class UiSyncChannel extends Thread {
         } catch (Throwable t) {
             out.log("SYNC connection ended after " + packages + " package(s): " + t);
         } finally {
+            streams.release(sock);
             VsChannel.close(sock);
         }
     }

@@ -246,11 +246,7 @@ final class CarVehicle extends Thread implements VehiclePage.Listener {
 
     /** the car's model, from the firmware's product code (ro.build.product), for the car's section of the page */
     static String model(String product) {
-        String p = product == null ? "" : product;
-        if (p.startsWith("CEEV")) return "Ioniq 6";
-        if (p.startsWith("NEEV")) return "Ioniq 5";
-        if (p.startsWith("CVEV")) return "EV6";
-        return S_CAR;
+        return VehicleModel.detect(product).model;
     }
 
     /** the car's section is named after the model the head unit reports */

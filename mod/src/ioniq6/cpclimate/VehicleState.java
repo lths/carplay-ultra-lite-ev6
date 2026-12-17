@@ -500,7 +500,7 @@ final class VehicleState {
             long levelIid = pair[0], onIid = pair[1];
             Object level = find(written, levelIid), on = find(written, onIid);
             if (level instanceof Long) {
-                boolean cooling = VehicleDescription.seatCooling && levelIid != FAN_LEVEL;
+                boolean cooling = VehicleDescription.cooling(levelIid);
                 carSets(onIid, cooling ? (Long) level != 0 : (Long) level > 0, changed);
             } else if (on instanceof Boolean) {
                 boolean isOn = (Boolean) on;
