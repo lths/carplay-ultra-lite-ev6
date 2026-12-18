@@ -77,11 +77,11 @@ final class RearSeatHeat {
 
     interface Active { boolean current(); }
 
-    static void press(String id, VsChannel.Log out, VideoContext video, long session) throws Exception {
+    static void press(String id, VsChannel.Log out, Active active) throws Exception {
         for (Side side : SIDES) {
             int step = id.equals(side.id + "_heat_low") ? LOW : id.equals(side.id + "_heat_high") ? HIGH
                     : id.equals(side.id + "_heat_off") ? OFF : -1;
-            if (step >= 0) request(side, step, out, () -> session != 0 && video.sessionId() == session);
+            if (step >= 0) request(side, step, out, active);
         }
     }
 

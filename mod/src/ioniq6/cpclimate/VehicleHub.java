@@ -13,6 +13,17 @@ final class VehicleHub extends Thread {
     private final boolean persist;
     private volatile EvData latest;
     private volatile long demand;
+    private final Object sleepLock = new Object();
+    private boolean resample;
+
+    static void refresh() {
+        VehicleHub hub = instance;
+        if (hub == null) return;
+        synchronized (hub.sleepLock) {
+            hub.resample = true;
+            hub.sleepLock.notifyAll();
+        }
+    }
     private int failures;
     private final Map<String,Integer> flags = new HashMap<>();
     private final ClassLoader hscan = CarApi.hscanLoader();
@@ -141,8 +152,11 @@ final class VehicleHub extends Thread {
                 latest = null;
                 if (++failures <= 5) log.log("HEALTH telemetry unavailable");
             }
-            try { Thread.sleep(active ? 5000 : 1000); }
-            catch (InterruptedException stop) { return; }
+            synchronized (sleepLock) {
+                try { if (!resample) sleepLock.wait(active ? 5000 : 1000); }
+                catch (InterruptedException stop) { return; }
+                resample = false;
+            }
         }
     }
 }

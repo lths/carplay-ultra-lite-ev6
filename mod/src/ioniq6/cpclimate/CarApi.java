@@ -91,6 +91,14 @@ public final class CarApi {
     private CarApi() {
     }
 
+    public static final String EV6_CORE = "d3a47296437df56fb1ffc7ac3dfca4cb";
+
+    public static String receiverProfile(String md5) {
+        if (EV6_CORE.equals(md5)) return "EV6 USA 260507";
+        if ("ef49c09b7ab5eb72298f9973443b66b3".equals(md5)) return "Universal 260903 (unverified on EV6)";
+        return "unknown";
+    }
+
     public static boolean ev6Target(String product) {
         return product != null && product.startsWith("CVEV.USA.") && product.endsWith(".260507");
     }

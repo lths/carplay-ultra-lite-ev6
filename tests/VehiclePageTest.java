@@ -293,6 +293,93 @@ public class VehiclePageTest {
         }
         VehiclePage.tiles = "off";
 
+        for (String mode : Arrays.asList("off", "array", "dict")) {
+            VehiclePage.tiles = mode;
+            for (int layout : new int[] {0, 3, 4}) {
+                ViewAreas.mode = layout;
+                for (boolean tires : new boolean[]{false, true}) {
+                    CarVehicle.tireCodes = tires;
+                    VehiclePage schema = CarVehicle.describe(new VehiclePage(), "EV6", null, true, true);
+                    String variant = "EV6 " + mode + " layout " + layout + " tires " + tires;
+                    VehicleState.page = schema.forSession();
+                    Map<Object,Object> ev6 = accessory(session(), VehiclePage.ACCESSORY);
+                    java.util.Set<Long> ids = new java.util.HashSet<>();
+                    int idCount = 0, tiles = 0;
+                    for (Object service : (List<?>) ev6.get("services")) {
+                        Map<?,?> s = (Map<?,?>) service;
+                        long iid = OpackCodec.asLong(s.get("iid"));
+                        if (iid >= VehiclePage.BASE + 0x5000 && iid < VehiclePage.BASE + 0x6000) tiles++;
+                        ids.add(iid);
+                        ++idCount;
+                        for (Object entry : (List<?>) s.get("characteristics")) {
+                            ids.add(OpackCodec.asLong(((Map<?,?>)entry).get("iid")));
+                            ++idCount;
+                        }
+                    }
+                    check(variant + " unique identifiers and expected favorites", ids.size() == idCount
+                            && tiles == ("off".equals(mode) ? 0 : 3) && ids.contains(28672L));
+                    check(variant + " stable legacy and optional rows",
+                            schema.item(CarVehicle.OPEN_DASHBOARD).iid == 20784
+                            && schema.item("connection").iid == VehiclePage.BASE + 0x7000
+                            && (schema.item("tire_3") != null) == tires
+                            && (schema.item("dock_bottom") != null) == (layout >= 3)
+                            && (schema.item("dock_split") != null) == (layout == 4)
+                            && CarVehicle.TRIP.equals(schema.item("trip_time").section));
+                }
+            }
+        }
+        CarVehicle.tireCodes = false;
+        VehiclePage.tiles = "off";
+        ViewAreas.mode = 0;
+        VehiclePage old = CarVehicle.describe(new VehiclePage(), "EV6", null, true);
+        Map<String,Object> sample = new LinkedHashMap<>();
+        EvData energy = new EvData(0);
+        CarVehicle.tripValues(sample, energy);
+        check("no readings are represented as unavailable", sample.size() == 9
+                && new java.util.HashSet<>(sample.values()).equals(java.util.Collections.singleton(VehiclePage.NONE)));
+        energy.put("seconds", 3720);
+        energy.put("tripKm", 50);
+        energy.put("capacity", 77.4);
+        energy.put("climate", 1250);
+        energy.put("used", 9.25);
+        CarVehicle.tripValues(sample, energy);
+        check("observed duration, power and estimate labels", "1 h 02 min".equals(sample.get("trip_time"))
+                && "77.4 kWh".equals(sample.get("capacity")) && "~9.25 kWh".equals(sample.get("used"))
+                && "1.25 kW".equals(sample.get("climate_w")));
+        check("raw status requires Park and valid byte", "Code 17".equals(CarVehicle.tireCode(17, true))
+                && VehiclePage.NONE.equals(CarVehicle.tireCode(17, false)) && VehiclePage.NONE.equals(CarVehicle.tireCode(255, true)));
+        sample.put("version", "test");
+        sample.put("battery", "70 %");
+        old.update(sample);
+        VehiclePage replacement = old.forSession();
+        VehicleState.page = replacement;
+        Map<Object,Object> init = accessory(session(), VehiclePage.ACCESSORY);
+        long soc = old.item("battery").valueIid();
+        check("new session keeps version but drops previously sampled readings",
+                VehiclePage.NONE.equals(characteristic(init, soc).get("initialValue"))
+                && "test".equals(characteristic(init, old.item("version").valueIid()).get("initialValue")));
+        check("same value delivered again on replacement", "70 %".equals(replacement.update(sample).get(soc))
+                && replacement.update(sample).isEmpty() && old.update(sample).isEmpty());
+        check("expiry resets live rows and allows the next identical observation",
+                VehiclePage.NONE.equals(replacement.expire().get(soc)) && replacement.expire().isEmpty()
+                && "70 %".equals(replacement.update(sample).get(soc)));
+        check("only configured area indices", ViewAreas.index(3, 0, "dock_split") == -1
+                && ViewAreas.index(4, 1, "dock_split") == 3 && ViewAreas.index(4, 0, "dock_split") == 2
+                && ViewAreas.index(0, 1, "dock_bottom") == -1 && ViewAreas.index(3, 0, "dock_side") == 1);
+        check("USB link detection never infers a transport from an arbitrary interface",
+                "USB".equals(VsChannel.transport("ncm0")) && "wireless".equals(VsChannel.transport("wlan1"))
+                && "unknown".equals(VsChannel.transport("eth0")) && "unknown".equals(VsChannel.transport((String)null)));
+        CarVehicle.Connection selector = new CarVehicle.Connection();
+        selector.selecting(7, "wireless", 0);
+        check("USB availability does not imply a handoff",
+                selector.label(7, "wireless", true, 4000).equals("wireless · USB available · awaiting selection"));
+        check("only a confirmed live transport reports a reconnect",
+                selector.label(8, "unknown", false, 5000).startsWith("unknown")
+                && selector.label(8, "USB", true, 10000).equals("USB · reconnected")
+                && selector.label(8, "USB", true, 11000).equals("USB"));
+        selector.selecting(8, "USB", 20000);
+        check("switch attempt expires", selector.label(8, "USB", true, 80000).equals("USB"));
+
         // the preconditioning switch (CarVehicle): what was pressed holds briefly, then Launchpad's request or the car
         check("preconditioning: just pressed on shows on, even before Launchpad or the car answer",
                 CarVehicle.preconditionShown(0, false, 1000, true));

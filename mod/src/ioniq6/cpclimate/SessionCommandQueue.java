@@ -17,7 +17,15 @@ final class SessionCommandQueue<T> {
             this.commands = Collections.unmodifiableList(new ArrayList<T>(commands));
         }
 
-        boolean fresh() { return System.nanoTime() - queuedAt < 5000000000L; }
+        boolean valid(VehicleState[] state) {
+            return VsChannel.live(state, owner) && inTime(System.nanoTime());
+        }
+        boolean inTime(long now) { return fresh(queuedAt, now); }
+    }
+
+    static boolean fresh(long queuedAt, long now) {
+        long age = now - queuedAt;
+        return age >= 0 && age < 5000000000L;
     }
 
     private final ArrayBlockingQueue<Batch<T>> pending = new ArrayBlockingQueue<Batch<T>>(32);
@@ -28,7 +36,7 @@ final class SessionCommandQueue<T> {
     boolean offer(VehicleState owner, List<T> commands) {
         if (commands.size() > 32 || commands.isEmpty()) return false;
         synchronized (state) {
-            if (!VsChannel.owns(state, owner)) return false;
+            if (!VsChannel.live(state, owner)) return false;
             for (Batch<T> batch : pending) if (batch.owner != owner) pending.remove(batch);
             return pending.offer(new Batch<T>(owner, commands));
         }

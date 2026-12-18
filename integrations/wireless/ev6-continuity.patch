@@ -1,0 +1,276 @@
+--- a/wireless-carplay-aa/settings.json
++++ b/wireless-carplay-aa/settings.json
+@@ -16,6 +16,14 @@
+       "title": "Turns in the car's own format (AR HUD arrow, distance bar)",
+       "apply": "restart",
+       "description": "Near each maneuver (about 1,500 ft), Android Auto's and CarPlay's turns go to the cluster and HUD as the car's own navigation sends them: turn, U-turn, fork, exit and roundabout types with their angle and the distance bar counting down, which the AR HUD animates; destinations as left, right or ahead; with Android Auto, \"Recalculating...\" during a reroute longer than a second. Off: the projection icons, as before. Checked with Android Auto on a US Ioniq 5 and with CarPlay on a Korean EV6, both with the AR HUD. Takes effect when the head unit restarts."
++    },
++    {
++      "key": "ev6_route_continuity",
++      "type": "toggle",
++      "default": false,
++      "title": "CarPlay HUD continuity (EV6 experiment)",
++      "apply": "restart",
++      "description": "Interpolate nearby distance readings with car-format guidance and clear a stale turn after 90 seconds of silence. Requests one refresh per silence, only on a ready wireless session."
+     },
+     {
+       "key": "bridge",
+--- a/wireless-carplay-aa/src/hmgapi/mods/wireless/dipo/CpTurns.java
++++ b/wireless-carplay-aa/src/hmgapi/mods/wireless/dipo/CpTurns.java
+@@ -49,6 +49,49 @@
+     String source;
+     /** last HUD list sent (type, next, road), so an unchanged one isn't resent */
+     int hudType, hudNext;
++    boolean continuity;
++    private final RouteContinuity route = new RouteContinuity();
++    private Runnable silence;
++
++    void cancelRoute() {
++        route.clear();
++        if (silence != null) Dipo.turnsHandler.removeCallbacks(silence);
++        silence = null;
++    }
++
++    private void distance(final int component, final int turn, final float next, final int unit) {
++        if (!continuity || !Dipo.routeReady()) { cancelRoute(); sendHudDist(next, unit); return; }
++        long now = android.os.SystemClock.elapsedRealtime();
++        final RgWatch watch = Dipo.rgWatch;
++        final long epoch = watch.epoch();
++        float scale = unit == Cluster.UNIT_FT ? .3048f : unit == Cluster.UNIT_YD ? .9144f : unit == Cluster.UNIT_M ? 1f : 0f;
++        float old = route.previous(now, component, turn, unit, next, scale);
++        final int ticket = route.sample(now, component, turn, unit, next);
++        if (silence != null) Dipo.turnsHandler.removeCallbacks(silence);
++        silence = new Runnable() {
++            public void run() {
++                if (!route.expired(ticket, android.os.SystemClock.elapsedRealtime()) || !Dipo.routeReady()
++                        || watch != Dipo.rgWatch || watch.epoch() != epoch) return;
++                cancelRoute();
++                try {
++                    reset();
++                    hudBlank();
++                    Dipo.log("CarPlay: stale guidance cleared, requesting a route refresh");
++                    Dipo.restartRouteGuidance(watch, epoch);
++                } catch (RuntimeException e) { Dipo.error("route refresh", e); }
++            }
++        };
++        Dipo.turnsHandler.postDelayed(silence, RouteContinuity.SILENCE);
++        if (old == next || !standardTurns) { sendHudDist(next, unit); return; }
++        sendHudDist((old + next) / 2f, unit);
++        Dipo.turnsHandler.postDelayed(new Runnable() {
++            public void run() {
++                if (route.current(ticket) && Dipo.routeReady() && watch == Dipo.rgWatch && watch.epoch() == epoch) {
++                    try { sendHudDist(next, unit); } catch (RuntimeException e) { Dipo.error("HUD distance", e); }
++                }
++            }
++        }, 150L);
++    }
+     String hudRoad;
+     /**
+      * Setting tbt_standard: within GUIDE_WINDOW of a maneuver, the turn as the car's own
+@@ -261,6 +304,7 @@
+ 
+     /** forget every component's state and maneuvers (DiPO e/u.nT) */
+     void reset() {
++        cancelRoute();
+         for (LinkedHashMap<Integer, Maneuver> m : maneuvers.values()) {
+             if (m != null) m.clear();
+         }
+@@ -309,7 +353,7 @@
+         }
+         if (u.state == 6) cluster.destinationName(0, u.destination);
+         LinkedHashMap<Integer, Maneuver> m = maneuvers.get(id);
+-        if (m == null || list == null) return;
++        if (m == null || list == null || list.length == 0) return;
+         Maneuver x = m.get(list[0]);
+         if (x == null) return;
+         int unit;
+@@ -337,7 +381,7 @@
+         }
+         cluster.tbtInfo(type, 0, dir, dist, 0, 0, unit, bar, 0);
+         sendHud(icon, id, u);
+-        sendHudDist(dist, unit);
++        distance(id, list[0], dist, unit);
+         sendTrip(u);
+         sendAhead(id, u);
+     }
+@@ -589,6 +633,7 @@
+ 
+     /** HUD list and extras cleared (the build's sendHudBlank) */
+     void hudBlank() {
++        cancelRoute();
+         cluster.tbtSubInfo2C(0, 0, 0, 0, 0, 0, 0, 0, 0);
+         byte[] lanes = new byte[81];
+         lanes[0] = (byte) 0xF1;
+--- a/wireless-carplay-aa/src/hmgapi/mods/wireless/dipo/Dipo.java
++++ b/wireless-carplay-aa/src/hmgapi/mods/wireless/dipo/Dipo.java
+@@ -146,6 +146,7 @@
+                 restartRouteGuidance();
+             }
+         });
++        turns.continuity = mod.settingBoolean("ev6_route_continuity", false);
+         turns.standardTurns = mod.settingBoolean("tbt_standard", false);
+         if (turns.standardTurns) log("CarPlay: turns in the car's own format near a maneuver (standard turns)");
+         rg = new RgListener();
+@@ -192,13 +193,17 @@
+     }
+ 
+     /** after a source change: Stop, then Start, so the phone sends its whole current state (the build's HmgApiRgRestart) */
+-    static void restartRouteGuidance() {
++    static void restartRouteGuidance() { restartRouteGuidance(null, 0); }
++
++    static void restartRouteGuidance(RgWatch guard, long epoch) {
+         IIap2Service s = iap2;
+         if (s == null) return;
+         OWN.set(Boolean.TRUE);
+         try {
++            if (guard != null && (!guard.activeLink() || guard.epoch() != epoch || rgWatch != guard)) return;
+             s.Iap2SvcStopRouteGuidanceUpdate(RG_COMPONENTS);
+             Thread.sleep(200);
++            if (guard != null && (iap2 != s || !guard.activeLink() || guard.epoch() != epoch || rgWatch != guard)) return;
+             s.Iap2SvcStartRouteGuidanceUpdate(RG_COMPONENTS, true, true);
+         } catch (Throwable t) {
+             // the session went away meanwhile
+@@ -454,6 +459,16 @@
+     }
+ 
+     /** Bridge: the CarPlay channel's session (RgWatch) */
++    static boolean routeReady() {
++        RgWatch watch = rgWatch;
++        return tbt && iap2 != null && watch != null && watch.activeLink();
++    }
++
++    private static void resetRoute() {
++        if (turnsHandler != null && turns != null && turns.continuity)
++            post(new Runnable() { public void run() { turns.disconnected(); } });
++    }
++
+     static void rgSessionUp() {
+         RgWatch w = rgWatch;
+         if (w != null) w.sessionUp();
+@@ -462,11 +477,13 @@
+     static void rgSessionEnd() {
+         RgWatch w = rgWatch;
+         if (w != null) w.sessionEnd();
++        resetRoute();
+     }
+ 
+     static void rgLinkDown(String why) {
+         RgWatch w = rgWatch;
+         if (w != null) w.linkDown(why);
++        resetRoute();
+     }
+ 
+     /** Reattach's ask after a re-attach is ready: through RgWatch (logged, watched) */
+--- a/wireless-carplay-aa/src/hmgapi/mods/wireless/dipo/RgWatch.java
++++ b/wireless-carplay-aa/src/hmgapi/mods/wireless/dipo/RgWatch.java
+@@ -58,7 +58,8 @@
+     private boolean owned, ready, everReady;
+     private Object askTimer, checkTimer;
+     private int askGen, watchGen;
+-    private boolean watching;
++    private boolean watching, yielded;
++    private long linkEpoch;
+     private long startedAt;
+     private int step, reasks;
+ 
+@@ -79,8 +80,10 @@
+ 
+     /** the bridge handed iAP2 over to the CarPlay channel (a new CarPlay session) */
+     synchronized void sessionUp() {
+-        cancelAsk();
+-        stopWatch();
++        linkEpoch++;
++        cancelAsk();
++        stopWatch();
++        yielded = false;
+         owned = true;
+         ready = false;
+         everReady = false;
+@@ -88,6 +91,7 @@
+ 
+     /** the CarPlay session ended: nothing more to ask */
+     synchronized void sessionEnd() {
++        linkEpoch++;
+         if (!owned) return;
+         owned = false;
+         ready = false;
+@@ -98,6 +102,7 @@
+ 
+     /** comp 5's link failed, dropped or is being attached again */
+     synchronized void linkDown(String why) {
++        linkEpoch++;
+         if (!owned) return;
+         ready = false;
+         if (askTimer != null) host.log("route guidance ask dropped: comp 5 down (" + why + ")");
+@@ -113,6 +118,7 @@
+     /** comp 5 ready; ask: this schedules the ask (false: Reattach's re-attach asks) */
+     synchronized void ready(boolean ask) {
+         if (!owned || ready) return;   // one ask per ready
++        yielded = false;
+         ready = true;
+         final String how = everReady ? "re-attach" : "first";
+         everReady = true;
+@@ -139,6 +145,7 @@
+             host.log("route guidance not asked (" + how + "): comp 5 isn't ready");
+             return;
+         }
++        yielded = false;
+         host.askAgain();
+         host.log("route guidance asked after comp 5 ready (" + how + ")");
+         arm();
+@@ -146,11 +153,14 @@
+ 
+     /** route guidance restarted by HMG-API elsewhere (a source change): watch it */
+     synchronized void started() {
++        yielded = false;
+         arm();
+     }
+ 
+     /** DiPO stopped route guidance itself (the car's navigation took turn-by-turn back): nothing to watch */
+     synchronized void stopped() {
++        yielded = true;
++        linkEpoch++;
+         if (watching) host.log("route guidance watchdog off (DiPO stopped route guidance)");
+         stopWatch();
+     }
+@@ -163,6 +173,9 @@
+         stopWatch();
+         host.log("route guidance flowing (first update " + ms + " ms after the ask)" + (n > 0 ? " after " + n + " re-ask" + (n == 1 ? "" : "s") : ""));
+     }
++
++    synchronized boolean activeLink() { return owned && ready && !watching && !yielded; }
++    synchronized long epoch() { return linkEpoch; }
+ 
+     synchronized boolean watching() {
+         return watching;
+--- /dev/null
++++ b/wireless-carplay-aa/src/hmgapi/mods/wireless/dipo/RouteContinuity.java
+@@ -0,0 +1,28 @@
++package hmgapi.mods.wireless.dipo;
++
++/** Owned by the provider's TBT handler. Interpolate between observations only. */
++final class RouteContinuity {
++    static final long SILENCE = 90000L;
++    private long last = -1;
++    private int generation, component, turn, unit;
++    private float distance;
++    int sample(long now, int component, int turn, int unit, float distance) {
++        this.component = component;
++        this.turn = turn;
++        this.unit = unit;
++        this.distance = distance;
++        last = now;
++        return ++generation;
++    }
++    float previous(long now, int component, int turn, int unit, float next, float metresPerUnit) {
++        float change = (distance - next) * metresPerUnit;
++        return last >= 0 && now > last && now - last <= 2000 && this.component == component
++                && this.turn == turn && this.unit == unit && next * metresPerUnit >= 80
++                && change >= 2 && change <= 60 && change <= (now - last) * .06f ? distance : next;
++    }
++    void clear() { ++generation; last = -1; }
++    boolean current(int ticket) { return last >= 0 && generation == ticket; }
++    boolean expired(int ticket, long now) {
++        return current(ticket) && now - last >= SILENCE;
++    }
++}

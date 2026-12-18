@@ -368,6 +368,8 @@ static CF make_area(long long x, long long w, long long h, int edge, CF transiti
     return area;
 }
 
+static long save_body(const char *path, const unsigned char *body, unsigned long len);
+#define AREA_PROFILE DIR "cpc-area-profile"
 static int add_view_area(CF info, int pct, int edge, int extras, int wide) {
     CF displays = get(info, &K_displays);
     if (!is(displays, T_CFArrayGetTypeID) || count(displays) < 1) return 0;
@@ -415,17 +417,31 @@ static int add_view_area(CF info, int pct, int edge, int extras, int wide) {
          * 1920x720 and its right 1280x720, with transitions; otherwise LIVI's single area */
         /* w / 3 without a divide (none on this core, and clang turns a loop back into one) */
         long long third = w > 0 && w < 4096 ? (long long)(((unsigned)w * 21846u) >> 16) : 0;
-        int two = wide && third > 0;
-        CF full = make_area(0, w, h, edge, two ? yes : no, no, yes);
+        int live = wide >= 3 && w == 1920 && h == 720;
+        int two = (live || wide == 1 || wide == 2) && third > 0;
+        CF full = make_area(0, w, h, live ? 1 : edge, two ? yes : no, no, yes);
         if (full) { append(areas, full); release(full); }
-        if (two) {
+        if (live) {
+            CF side = make_area(0, w, h, 2, yes, no, yes);
+            if (side) { append(areas, side); release(side); }
+            if (wide == 4) for (int position = 1; position <= 2; position++) {
+                CF split = make_area(third, w - third, h, position, yes, no, yes);
+                if (split) { append(areas, split); release(split); }
+            }
+        } else if (two) {
             CF right = make_area(third, w - third, h, edge, yes, no, yes);
             if (right) { append(areas, right); release(right); }
         }
         if (no) release(no);
         if (yes) release(yes);
+        if (live && count(areas) != (wide == 4 ? 4 : 2)) {
+            release(areas);
+            release(copy);
+            release(out);
+            return 0;
+        }
         put(copy, &K_viewAreas, areas);
-        set_int(copy, &K_initialViewArea, two && wide == 2 ? 1 : 0);
+        set_int(copy, &K_initialViewArea, (live && edge == 2) || (two && wide == 2) ? 1 : 0);
         put(copy, &K_adjacentViewAreas, new_array());
         append(out, copy);
         release(copy);
@@ -588,6 +604,7 @@ static CFIndex add_additions(CF info, CF into, int cluster) {
 #include <fcntl.h>
 #include <unistd.h>
 static long sys_open(const char *p, int mode) { return open(p, O_WRONLY | O_CREAT | O_TRUNC, mode); }
+static long sys_open_append(const char *p) { return open(p, O_WRONLY | O_APPEND); }
 static long sys_open_read(const char *p) { return open(p, O_RDONLY); }
 static long sys_read(long fd, void *b, unsigned long n) { return read((int)fd, b, n); }
 static long sys_write(long fd, const void *b, unsigned long n) { return write((int)fd, b, n); }
@@ -597,6 +614,7 @@ long cpc_sys3(long nr, long a, long b, long c) __attribute__((visibility("hidden
 static long sys_open(const char *p, int mode) { return cpc_sys3(5, (long)p, 01 | 0100 | 01000, mode); }   /* O_WRONLY|O_CREAT|O_TRUNC */
 static long sys_write(long fd, const void *b, unsigned long n) { return cpc_sys3(4, fd, (long)b, (long)n); }
 static void sys_close(long fd) { cpc_sys3(6, fd, 0, 0); }
+static long sys_open_append(const char *p) { return cpc_sys3(5, (long)p, 01 | 02000, 0); }
 static long sys_open_read(const char *p) { return cpc_sys3(5, (long)p, 0, 0); }   /* O_RDONLY */
 static long sys_read(long fd, void *b, unsigned long n) { return cpc_sys3(3, fd, (long)b, (long)n); }
 #endif
@@ -710,10 +728,10 @@ static int cluster_mode(void) {
 }
 
 /* the Apple widescreen view areas setting: 1 declares the whole screen and its right two thirds,
- * starting in the whole; 2 the same, starting in the right two thirds */
+ * starting in the whole; 2 starts on the right. Modes 3 and 4 allow dock changes, with split areas in 4. */
 static int widescreen_areas(void) {
     int w = read_number(DIR "cpc-wide");
-    return w == 1 || w == 2 ? w : 0;
+    return w >= 1 && w <= 4 ? w : 0;
 }
 
 /* the CarPlay Ultra experiment (files/cpc-ultra): 1 adds the virtual cluster, altScreen and viewAreas;
@@ -796,8 +814,80 @@ static int enhanced_car_ui(void) {
     return read_number(DIR "cpc-xfeat") == 1;
 }
 
+/* Atomic append, one 3-byte record per callback. See Negotiation.java.
+ * Only an explicit service creation marker can reserve an early replacement offer.
+ * Discovery may advertise enabled options, but never authorizes a stream. */
+#define NEGOTIATION DIR "cpc-setup-neg"
+enum { NEG_SYNC = 1, NEG_VIDEO = 2, NEG_AREA = 4, NEG_DISCOVERY = 8, NEG_INVALID = 16 };
+CFS(K_eventPort, "eventPort");
+
+static int negotiated_options(void) {
+    unsigned char buf[96];
+    long fd = sys_open_read(NEGOTIATION);
+    if (fd < 0) return NEG_INVALID;
+    int mask = NEG_DISCOVERY, port = -1, active = 0, pending = 0, records = 0;
+    int offered = NEG_DISCOVERY, offered_port = -1;
+    for (;;) {
+        long n = sys_read(fd, buf, sizeof buf);
+        if (n == 0 && records) break;
+        if (n <= 0 || n % 3) goto invalid;
+        for (int i = 0; i < n; i += 3) {
+            int kind = buf[i], next = (buf[i + 1] << 8) | buf[i + 2];
+            if (++records > 16384) goto invalid;
+            if (records == 1) {
+                if (kind != 'D' || next) goto invalid;
+            } else if (kind == 'C' && !next) {
+                pending = active;
+                offered = NEG_DISCOVERY;
+                offered_port = -1;
+            } else if (kind == 'X' && !next) {
+                pending = 0;
+                if (!active) { mask = NEG_DISCOVERY; port = -1; }
+            } else if (kind == 'S' && !next) {
+                active = 1;
+                pending = 0;
+            } else if (kind == 'E' && !next) {
+                active = 0;
+                mask = pending ? offered : NEG_DISCOVERY;
+                port = pending ? offered_port : -1;
+                pending = 0;
+            } else if (kind >= '0' && kind <= '7') {
+                if (pending) {
+                    offered = kind - '0';
+                    offered_port = next;
+                } else if (active && mask != NEG_DISCOVERY && (!next || next != port)) {
+                    mask = 0;
+                } else {
+                    mask = kind - '0';
+                    port = next;
+                }
+            } else goto invalid;
+        }
+    }
+    sys_close(fd);
+    return mask;
+invalid:
+    sys_close(fd);
+    return NEG_INVALID;
+}
+
+static int commit_options(long fd, CF reply, int mask) {
+    int err = 0;
+    long long port = FN(T_CFDictionaryGetInt64, long long (*)(CF, CF, int *))(reply, &K_eventPort, &err);
+    if (err || port < 1 || port > 65535) port = 0;
+    unsigned char record[3] = { (unsigned char)('0' + mask), (unsigned char)(port >> 8), (unsigned char)port };
+    int ok = fd >= 0 && sys_write(fd, record, sizeof record) == sizeof record;
+    if (!ok) LOG("cp-climate: SETUP negotiation record unavailable\n");
+    if (fd >= 0) sys_close(fd);
+    return ok && negotiated_options() != NEG_INVALID;
+}
+
+static int video_negotiated(void) {
+    return (extra_features() & 1) && (negotiated_options() & NEG_VIDEO);
+}
+
 /* the feature experiments on /info; logged when one changed it */
-static void add_features(CF info) {
+static void add_features(CF info, int options) {
     unsigned long long bits = feature_bits();
     if (bits) {
         int err = 0;
@@ -821,7 +911,7 @@ static void add_features(CF info) {
         LOG("cp-climate: /info extendedFeatures has enhancedRequestCarUI (experiment)\n");
     }
     /* LIVI stack/control.rs: an empty uiSyncInfo when uiSync is on */
-    if (ui_sync_mode()) {
+    if ((options & NEG_SYNC) && ui_sync_mode()) {
         CF d = new_dict();
         if (!d) return;
         put(info, &K_uiSyncInfo, d);
@@ -851,8 +941,8 @@ static int features_ex(unsigned long long f, char *out) {
 }
 
 /* the videoPlayback experiment: /info says what LIVI says when it enables videoPlayback */
-static void add_video_playback(CF info) {
-    if (!(extra_features() & 1)) return;
+static void add_video_playback(CF info, int options) {
+    if (!(options & NEG_VIDEO) || !(extra_features() & 1)) return;
     int err = 0;
     long long f = FN(T_CFDictionaryGetInt64, long long (*)(CF, CF, int *))(info, &K_features_d, &err);
     char ex[16];
@@ -892,63 +982,83 @@ __attribute__((visibility("hidden"))) void cpc_info_hook(CF info) {
     int area = CPC_VIEWAREA ? add_view_area(info, pct, edge, extras, wide) : 0;
     int mode = ultra_mode();
     int ultra = mode && add_alt_display(info, mode == 2) ? mode : 0;
+    if (wide >= 3) {
+        /* Do not allow a fixed-index request unless this receiver actually built that profile. */
+        unsigned char profile = 0;
+        CF displays = get(info, &K_displays);
+        if (area && ultra == 2 && is(displays, T_CFArrayGetTypeID) && count(displays)) {
+            CF d = at(displays, 0);
+            CF areas = get(d, &K_viewAreas);
+            if (dict_int(d, &K_widthPixels) == 1920 && dict_int(d, &K_heightPixels) == 720
+                    && is(areas, T_CFArrayGetTypeID) && count(areas) == (wide == 4 ? 4 : 2))
+                profile = (unsigned char)wide;
+        }
+        save_body(AREA_PROFILE, &profile, 1);
+    }
     if (ultra == 2 && livi_hid_mode()) add_livi_hid(info);
     CFIndex panels = add_additions(info, info, cluster);
     if (panels == -2) return;
-    add_features(info);
-    add_video_playback(info);
+    int options = negotiated_options();
+    if (options == NEG_DISCOVERY) options = NEG_SYNC | NEG_VIDEO;
+    add_features(info, options);
+    add_video_playback(info, options);
     save_airplay(info);
     LOG("cp-climate: /info has vehicleStateProtocolInfo (%d bytes), %d displayPanels, %s, dock edge %d, CarPlay size %d%%, sourceVersion %s, LIVI display extras %s, instrument panel mode %d (0 off, 1 full, 2 no showsInstruments, 3 no plugin, 4 plugin on main, 5 plugin with stream), view areas %d (start %s), Ultra virtual cluster %s\n",
-        (int)VSPI_LEN, (int)panels, area ? "a viewArea" : "no viewArea added", edge, pct, newer ? "950.7.1" : "stock", extras ? "on" : "off", cluster, wide ? 2 : 1, wide == 2 ? "right" : "whole", ultra == 2 ? "1920x720 (type 111, theme display ids)" : ultra ? "800x480 (type 111)" : "off");
+        (int)VSPI_LEN, (int)panels, area ? "a viewArea" : "no viewArea added", edge, pct, newer ? "950.7.1" : "stock", extras ? "on" : "off", cluster, wide == 4 ? 4 : wide ? 2 : 1, wide == 2 ? "right" : "whole", ultra == 2 ? "1920x720 (type 111, theme display ids)" : ultra ? "800x480 (type 111)" : "off");
 }
 
 __attribute__((visibility("hidden"))) void cpc_setup_hook(CF request, CF reply) {
     if (!request || !reply) return;
     CF offered = get(request, &K_features);
+    /* Stream-only SETUP carries no new capability offer. */
+    if (!is(offered, T_CFArrayGetTypeID)) return;
+    long negotiation = sys_open_append(NEGOTIATION);
     int found = 0, alt = 0, areas = 0, sync = 0, iap = 0, video = 0, hevc = 0;
-    if (is(offered, T_CFArrayGetTypeID)) {
-        CFIndex n = count(offered);
-        for (CFIndex i = 0; i < n; i++) {
-            CF f = at(offered, i);
-            found |= equal(f, &K_vsp);
-            alt |= equal(f, &K_altScreen);
-            areas |= equal(f, &K_viewAreas);
-            sync |= equal(f, &K_uiSync);
-            iap |= equal(f, &K_iapChannel);
-            video |= equal(f, &K_videoPlayback);
-            hevc |= equal(f, &K_hevc);
-        }
+    CFIndex n = count(offered);
+    for (CFIndex i = 0; i < n; i++) {
+        CF f = at(offered, i);
+        found |= equal(f, &K_vsp);
+        alt |= equal(f, &K_altScreen);
+        areas |= equal(f, &K_viewAreas);
+        sync |= equal(f, &K_uiSync);
+        iap |= equal(f, &K_iapChannel);
+        video |= equal(f, &K_videoPlayback);
+        hevc |= equal(f, &K_hevc);
     }
     int ultra = ultra_mode(), iapx = iap_mode(), syncx = ui_sync_mode();
-    if (is(offered, T_CFArrayGetTypeID))
-        LOG("cp-climate: SETUP: the phone offers vehicleStateProtocol %d, altScreen %d, viewAreas %d, uiSync %d, iAPChannel %d (Ultra experiment %s, iAPChannel experiment %s, uiSync experiment %s)\n",
+    LOG("cp-climate: SETUP: the phone offers vehicleStateProtocol %d, altScreen %d, viewAreas %d, uiSync %d, iAPChannel %d (Ultra experiment %s, iAPChannel experiment %s, uiSync experiment %s)\n",
             found, alt, areas, sync, iap, ultra ? "on" : "off", iapx ? "on" : "off", syncx ? "on" : "off");
     if (!found) {
+        commit_options(negotiation, reply, 0);
         LOG("cp-climate: SETUP without vehicleStateProtocol from the phone: reply unchanged\n");
         return;
     }
     if (!CPC_FEATURES) {
+        commit_options(negotiation, reply, 0);
         LOG("cp-climate: SETUP reply left stock (test variant)\n");
         return;
     }
     CF features = new_array();
-    if (!features) return;
+    if (!features) { commit_options(negotiation, reply, 0); return; }
     append(features, &K_vsp);
     /* LIVI stack/setup.rs: viewAreas always, altScreen with a cluster display */
     if (ultra) append(features, &K_viewAreas);
     if (ultra && alt) append(features, &K_altScreen);
     if (iapx && iap) append(features, &K_iapChannel);
-    if (syncx && sync) append(features, &K_uiSync);
     int extra = extra_features();
-    if ((extra & 1) && video) append(features, &K_videoPlayback);
+    int accepted = (syncx && sync ? NEG_SYNC : 0) | ((extra & 1) && video ? NEG_VIDEO : 0);
+    if (ultra == 2 && areas && widescreen_areas() >= 3) accepted |= NEG_AREA;
+    if (!commit_options(negotiation, reply, accepted)) accepted = 0;
+    if (accepted & NEG_SYNC) append(features, &K_uiSync);
+    if (accepted & NEG_VIDEO) append(features, &K_videoPlayback);
     if ((extra & 2) && hevc) append(features, &K_hevc);
     if (extra)
         LOG("cp-climate: SETUP extra features experiment: videoPlayback %s, hevc %s\n",
-            (extra & 1) ? (video ? "enabled" : "not offered") : "off", (extra & 2) ? (hevc ? "enabled" : "not offered") : "off");
+            (extra & 1) ? (accepted & NEG_VIDEO ? "enabled" : video ? "unavailable" : "not offered") : "off", (extra & 2) ? (hevc ? "enabled" : "not offered") : "off");
     put(reply, &K_enabledFeatures, features);
     LOG("cp-climate: SETUP reply has enabledFeatures [vehicleStateProtocol%s%s%s%s%s%s]\n",
         ultra ? ", viewAreas" : "", ultra && alt ? ", altScreen" : "", iapx && iap ? ", iAPChannel" : "",
-        syncx && sync ? ", uiSync" : "", (extra & 1) && video ? ", videoPlayback" : "", (extra & 2) && hevc ? ", hevc" : "");
+        accepted & NEG_SYNC ? ", uiSync" : "", accepted & NEG_VIDEO ? ", videoPlayback" : "", (extra & 2) && hevc ? ", hevc" : "");
 }
 
 /* ---- M2: the vehicle state data streams (SETUP type 130) ---- */
@@ -1006,14 +1116,36 @@ static int alt_stream(CF reply) {
     return st == 0;
 }
 
-static void video_sender_start(void *session);   /* below, with the video stage 3 code */
+#define TOKEN_LEN 16
+#define VIDEO_HEADER (12 + TOKEN_LEN)
+
+static int video_token(unsigned char *token) {
+    long fd = sys_open_read(DIR "cpc-video-token");
+    if (fd < 0) return 0;
+    unsigned char extra;
+    int ok = sys_read(fd, token, TOKEN_LEN) == TOKEN_LEN && sys_read(fd, &extra, 1) == 0;
+    sys_close(fd);
+    return ok;
+}
+
+static int same_token(const unsigned char *a, const unsigned char *b) {
+    unsigned difference = 0;
+    for (int i = 0; i < TOKEN_LEN; ++i) difference |= a[i] ^ b[i];
+    return difference == 0;
+}
+
+struct sender_owner { void *session; unsigned char token[TOKEN_LEN]; };
+static void video_sender_start(void *session, const unsigned char *token);
+static void area_start(void *session, unsigned long long seed);
 
 __attribute__((visibility("hidden"))) int cpc_stream_hook(void *session, CF stream, CF reply, long type) {
     if (!stream || !reply) return 0;
     if (type == STREAM_ALT_SCREEN) return ultra_mode() ? alt_stream(reply) : 0;
     if (type != STREAM_DATA) return 0;
     CF kind = get(stream, &K_clientTypeUUID);
-    if (kind && (extra_features() & 1) && (equal(kind, &K_vpData) || equal(kind, &K_vpSettings) || equal(kind, &K_vpOverlay))) {
+    if (kind && (equal(kind, &K_vpData) || equal(kind, &K_vpSettings) || equal(kind, &K_vpOverlay)) && video_negotiated()) {
+        unsigned char token[TOKEN_LEN];
+        if (!video_token(token)) return 0;
         int which = equal(kind, &K_vpData) ? 0 : equal(kind, &K_vpSettings) ? 1 : 2;
         /* settings and overlay: what the phone sends there isn't known (LIVI only records them), so their keys
          * go to the Java side (lanes 4, 5), which decrypts and records every package. If the keys can't be
@@ -1039,11 +1171,11 @@ __attribute__((visibility("hidden"))) int cpc_stream_hook(void *session, CF stre
         release(d);
         LOG("cp-climate: videoPlayback %s stream set up on port %d (reply %d)\n", which == 0 ? "data" : which == 1 ? "settings" : "overlay", port, st);
         /* video stage 3: the playback session has begun; the Java side's answers go out from now on */
-        if (st == 0 && which == 0) video_sender_start(session);
+        if (st == 0 && which == 0) video_sender_start(session, token);
         return st == 0;
     }
     int lane = !kind ? -1 : equal(kind, &K_vsNormal) ? 0 : equal(kind, &K_vsHigh) ? 1
-        : equal(kind, &K_iapStream) && iap_mode() ? 2 : equal(kind, &K_syncStream) && ui_sync_mode() ? 3 : -1;
+        : equal(kind, &K_iapStream) && iap_mode() ? 2 : equal(kind, &K_syncStream) && ui_sync_mode() && (negotiated_options() & NEG_SYNC) ? 3 : -1;
     if (lane < 0) return 0;
     int err = 0;
     unsigned long long seed = (unsigned long long)FN(T_CFDictionaryGetInt64, long long (*)(CF, CF, int *))(stream, &K_seed, &err);
@@ -1064,6 +1196,7 @@ __attribute__((visibility("hidden"))) int cpc_stream_hook(void *session, CF stre
     set_int(d, &K_dataPort, port);
     st = FN(T_ADD_STREAM_REPLY, int (*)(CF, CF))(reply, d);
     release(d);
+    if (lane == 0 && !st && widescreen_areas() >= 3) area_start(session, seed);
     LOG("cp-climate: %s stream %d set up on port %d (reply %d)\n", lane == 3 ? "uiSync" : lane == 2 ? "iAP" : "vehicle state", lane, port, st);
     return st == 0;
 }
@@ -1072,7 +1205,7 @@ __attribute__((visibility("hidden"))) int cpc_stream_hook(void *session, CF stre
  * The phone sends them as POST /command with an X-Apple-StreamID header and a plist with no "type"
  * ({params: {data: bplist}}); DiPO answers those 451 and the phone ends the video at once. With the
  * videoPlayback experiment on they get a 200 and go to the Java side as one UDP datagram on
- * 127.0.0.1:CPC_VIDEO_PORT: "CPV1", the stream id (8 bytes, big-endian), the request body as sent.
+ * 127.0.0.1:CPC_VIDEO_PORT: "CPV3", the stream id (8 bytes, big-endian), the session token and request body.
  * setVideoPlaybackParameters and setProxyParameters (DiPO: 422) also get a 200; their bodies are
  * saved for the Java side (the proxy's key and password: DiPO's private folder, 0600). */
 #define CPC_VIDEO_PORT 7136
@@ -1086,22 +1219,32 @@ CFS(K_forwardToVP, "forwardToVideoPlayback");
 
 static int lower(int c) { return c >= 'A' && c <= 'Z' ? c + 32 : c; }
 
-/* X-Apple-StreamID from the request's header text (which lies before its body pointer), or -1 */
-static long long stream_id(const unsigned char *req) {
+/* The bridge reserves all ones for a notification without a stream ID.
+ * Refuse malformed, reserved or overflowing values instead of aliasing a stream. */
+static int stream_id(const unsigned char *req, unsigned long long *sid) {
     static const char want[] = "\r\nx-apple-streamid:";
+    *sid = ~0ULL;
     for (unsigned long i = 0; i + sizeof want < REQ_BODY_PTR; i++) {
-        if (req[i] == '\r' && req[i + 1] == '\n' && req[i + 2] == '\r' && req[i + 3] == '\n') return -1;
+        if (req[i] == '\r' && req[i+1] == '\n' && req[i+2] == '\r' && req[i+3] == '\n') break;
         unsigned long k = 0;
-        while (want[k] && lower(req[i + k]) == want[k]) k++;
+        while (want[k] && lower(req[i+k]) == want[k]) k++;
         if (want[k]) continue;
         unsigned long j = i + k;
-        while (j < REQ_BODY_PTR && req[j] == ' ') j++;
-        long long v = 0;
-        int digits = 0;
-        while (j < REQ_BODY_PTR && req[j] >= '0' && req[j] <= '9' && digits < 18) { v = v * 10 + (req[j++] - '0'); digits++; }
-        return digits ? v : -1;
+        while (j < REQ_BODY_PTR && (req[j] == ' ' || req[j] == '\t')) j++;
+        unsigned long long v = 0;
+        unsigned long begin = j;
+        while (j < REQ_BODY_PTR && req[j] >= '0' && req[j] <= '9') {
+            unsigned digit = req[j++] - '0';
+            if (v > 1844674407370955161ULL || (v == 1844674407370955161ULL && digit > 4)) return 0;
+            v = v * 10 + digit;
+        }
+        if (j == begin) return 0;
+        while (j < REQ_BODY_PTR && (req[j] == ' ' || req[j] == '\t')) j++;
+        if (j >= REQ_BODY_PTR || req[j] != '\r') return 0;
+        *sid = v;
+        return 1;
     }
-    return -1;
+    return 1;
 }
 
 #ifdef CPC_HOST_TEST
@@ -1124,7 +1267,7 @@ static long sys_writev(long fd, const void *iov, long n) { return cpc_sys3(146, 
 struct cpc_iov { const void *base; unsigned long len; };
 
 /* one datagram to the Java side; the bytes sent, or < 0 */
-static long send_video(long long sid, const unsigned char *body, unsigned long len) {
+static long send_video(const unsigned char *token, unsigned long long sid, const unsigned char *body, unsigned long len) {
 #ifdef CPC_HOST_TEST
     struct sockaddr_in to;
     memset(&to, 0, sizeof to);
@@ -1140,7 +1283,9 @@ static long send_video(long long sid, const unsigned char *body, unsigned long l
     to.port = (unsigned short)(((CPC_VIDEO_PORT & 0xff) << 8) | (CPC_VIDEO_PORT >> 8));
     to.addr = 0x0100007fu;   /* 127.0.0.1, network order on a little-endian CPU */
 #endif
-    unsigned char head[12] = { 'C', 'P', 'V', '1' };
+    unsigned char head[VIDEO_HEADER];
+    head[0] = 'C'; head[1] = 'P'; head[2] = 'V'; head[3] = '3';
+    for (int i = 0; i < TOKEN_LEN; i++) head[12+i] = token[i];
     unsigned hi = (unsigned)((unsigned long long)sid >> 32), lo = (unsigned)sid;
     for (int i = 0; i < 4; i++) { head[4 + i] = (unsigned char)(hi >> (24 - 8 * i)); head[8 + i] = (unsigned char)(lo >> (24 - 8 * i)); }
     struct cpc_iov iov[2] = { { head, sizeof head }, { body, len } };
@@ -1162,7 +1307,8 @@ static long save_body(const char *path, const unsigned char *body, unsigned long
 }
 
 __attribute__((visibility("hidden"))) int cpc_command_hook(CF type, CF plist, const unsigned char *req) {
-    if (!req || !(extra_features() & 1)) return 0;
+    unsigned char token[TOKEN_LEN];
+    if (!req || !video_token(token) || !video_negotiated()) return 0;
     const unsigned char *body = *(const unsigned char *const *)(req + REQ_BODY_PTR);
     unsigned long len = *(const unsigned long *)(req + REQ_BODY_LEN);
     if (!body) len = 0;
@@ -1180,10 +1326,14 @@ __attribute__((visibility("hidden"))) int cpc_command_hook(CF type, CF plist, co
         return 1;
     }
     if (!plist || !len) return 0;
-    long long sid = stream_id(req);
-    long st = len <= CPC_VIDEO_MAX ? send_video(sid, body, len) : -7;
-    /* every one is logged (the code segment is read-only: no counter to quiet them) */
-    LOG("cp-climate: video: message on stream %d (%d bytes) answered 200, passed on (%d)\n", (int)sid, (int)len, (int)st);
+    unsigned long long sid;
+    if (!stream_id(req, &sid) || len > CPC_VIDEO_MAX) return 0;
+    long st = send_video(token, sid, body, len);
+    if (st != (long)(VIDEO_HEADER + len)) {
+        LOG("cp-climate: video: local delivery failed\n");
+        return 0;
+    }
+    LOG("cp-climate: video: message on stream %llu (%d bytes) answered 200\n", sid, (int)len);
     return 1;
 }
 
@@ -1194,7 +1344,7 @@ __attribute__((visibility("hidden"))) int cpc_command_hook(CF type, CF plist, co
  * add that header, so this builds the request the way it does (0xd328, Apple's
  * _AirPlayReceiverSessionSendCommand) with the header added, on the session's event queue.
  * The Java side (VideoMessages) builds the body and sends it as a datagram to 127.0.0.1:CPC_VIDEO_OUT:
- * "CPV2", the stream id (8 bytes, big-endian), the body. A loop on a GCD global queue, started when
+ * "CPV4", stream id (8 bytes, big-endian), session token, body. A loop on a GCD global queue, started when
  * the phone sets up the video data stream, reads them for that session (which it keeps retained) and
  * ends when the session's event client is gone. */
 #define CPC_VIDEO_OUT 7137
@@ -1221,19 +1371,29 @@ static void sys_sleep_ms(int ms) {
 
 static unsigned long field(const void *o, unsigned long at) { return *(const unsigned long *)((const char *)o + at); }
 
-struct video_send { void *session; unsigned sid; const unsigned char *body; unsigned long len; int err; };
+struct video_send { void *session; unsigned long long sid; const unsigned char *token; const unsigned char *body; unsigned long len; int err; };
 
 /* on the session's event queue: one POST /command with X-Apple-StreamID, as 0xd328 builds one */
+static void post_event(struct video_send *c);
 static void video_send_on_queue(void *arg) {
     struct video_send *c = arg;
+    unsigned char current[TOKEN_LEN];
+    if (!c->token || !video_token(current) || !same_token(current, c->token) || !video_negotiated()) {
+        c->err = -6735;
+        return;
+    }
+    post_event(c);
+}
+
+static void post_event(struct video_send *c) {
     void *client = (void *)field(c->session, SES_EVENT_CLIENT);
     if (!client) { c->err = -6735; return; }   /* kNotPreparedErr-ish: no event channel */
     void *msg = 0;
     int err = FN(T_HTTPMessageCreate, int (*)(void **))(&msg);
     if (!err) err = FN(T_HTTPHeader_InitRequest, int (*)(void *, const char *, const char *, const char *))(
         (char *)msg + MSG_HEADER, "POST", "/command", "RTSP/1.0");
-    if (!err) err = FN(T_HTTPHeader_AddFieldF, int (*)(void *, const char *, const char *, ...))(
-        (char *)msg + MSG_HEADER, "X-Apple-StreamID", "%u", c->sid);
+    if (!err && c->token) err = FN(T_HTTPHeader_AddFieldF, int (*)(void *, const char *, const char *, ...))(
+        (char *)msg + MSG_HEADER, "X-Apple-StreamID", "%llu", c->sid);
     if (!err) {
         /* the message owns its body (HTTPMessageSetBodyPtr keeps it as its buffer and frees it) */
         void *copy = FN(T_malloc, void *(*)(unsigned long))(c->len);
@@ -1250,11 +1410,122 @@ static void video_send_on_queue(void *arg) {
     c->err = err;
 }
 
+/* View areas are fixed at discovery. Only the normal Vehicle lane can select one.
+ * The seed identifies that lane. A different lane or a superseded tap cancels dispatch. */
+CFS(K_updateArea, "updateViewArea");
+CFS(K_areaIndex, "viewAreaIndex");
+CFS(K_animationMs, "animationDurationMillis");
+CFS(K_areaParams, "params");
+#define AREA_REQUEST DIR "cpc-area-request"
+#define AREA_LIVE DIR "cpc-area-live"
+struct area_job { void *session; unsigned char request[17]; };
+
+static int area_read(const char *file, unsigned char *out, unsigned len) {
+    long fd = sys_open_read(file);
+    if (fd < 0) return 0;
+    unsigned char extra;
+    int ok = sys_read(fd, out, len) == (long)len && sys_read(fd, &extra, 1) == 0;
+    sys_close(fd);
+    return ok;
+}
+static int same_area(const unsigned char *a, const unsigned char *b, unsigned n) {
+    for (unsigned i = 0; i < n; ++i) if (a[i] != b[i]) return 0;
+    return 1;
+}
+
+static CF area_command(int mode, unsigned index) {
+    if ((mode != 3 && mode != 4) || index >= (mode == 4 ? 4u : 2u)) return 0;
+    CF cmd = new_dict(), params = new_dict(), adjacent = new_array();
+    if (!cmd || !params || !adjacent) {
+        if (cmd) release(cmd);
+        if (params) release(params);
+        if (adjacent) release(adjacent);
+        return 0;
+    }
+    set(cmd, &K_type, &K_updateArea);
+    set(params, &K_uuid, &K_centerId);
+    set_int(params, &K_areaIndex, index);
+    set_int(params, &K_animationMs, 250);
+    put(params, &K_adjacentViewAreas, adjacent);
+    put(cmd, &K_areaParams, params);
+    return cmd;
+}
+
+static void area_on_queue(void *arg) {
+    struct area_job *job = arg;
+    unsigned char echo[17];
+    if (!(negotiated_options() & NEG_AREA) || ultra_mode() != 2
+            || !area_read(AREA_LIVE, echo, 8) || !same_area(echo, job->request, 8)
+            || !area_read(AREA_REQUEST, echo, 17) || !same_area(echo, job->request, 17)) return;
+    unsigned char profile = 0;
+    if (!area_read(AREA_PROFILE, &profile, 1) || profile != widescreen_areas()) return;
+    CF cmd = area_command(profile, echo[16]);
+    if (!cmd) return;
+    unsigned long len = 0;
+    unsigned char *bytes = FN(T_CFBinaryPlistV0Create, unsigned char *(*)(CF, unsigned long *, int *))(cmd, &len, 0);
+    release(cmd);
+    if (!bytes) return;
+    struct video_send message = { job->session, 0, 0, bytes, len, 0 };
+    post_event(&message);
+    FN(T_free, void (*)(void *))(bytes);
+    if (!message.err) save_body(DIR "cpc-area-reply", echo, sizeof echo);
+    LOG("cp-climate: view area request %d result %d\n", echo[16], message.err);
+}
+
+static void area_worker(void *arg) {
+    struct area_job *job = arg;
+    unsigned char input[17];
+    int started = 0, sent = 0;
+    for (unsigned i = 0; ; i++) {
+        sys_sleep_ms(250);
+        int live = area_read(AREA_LIVE, input, 8) && same_area(input, job->request, 8);
+        if (!live || !field(job->session, SES_EVENT_CLIENT)) {
+            if (started || i >= 119) break;
+            continue;
+        }
+        started = 1;
+        if (!area_read(AREA_REQUEST, input, sizeof input) || !same_area(input, job->request, 8)
+                || (sent && same_area(input, job->request, 17))) continue;
+        void *queue = (void *)field(job->session, SES_EVENT_QUEUE);
+        if (!queue) break;
+        for (int k = 8; k < 17; ++k) job->request[k] = input[k];
+        sent = 1;
+        FN(T_dispatch_sync_f, void (*)(void *, void *, void (*)(void *)))(queue, job, area_on_queue);
+    }
+    release(job->session);
+    FN(T_free, void (*)(void *))(job);
+}
+
+static void area_start(void *session, unsigned long long seed) {
+    if (!session || ultra_mode() != 2) return;
+    struct area_job *job = FN(T_malloc, void *(*)(unsigned long))(sizeof *job);
+    if (!job) return;
+    job->session = FN(T_CFRetain, void *(*)(void *))(session);
+    unsigned lo = (unsigned)seed, hi = (unsigned)(seed >> 32);
+    for (unsigned i = 0; i < 4; ++i) {
+        job->request[i] = (unsigned char)(lo >> (8*i));
+        job->request[4+i] = (unsigned char)(hi >> (8*i));
+    }
+    void *q = FN(T_dispatch_get_global_queue, void *(*)(long, unsigned long))(0, 0);
+    FN(T_dispatch_async_f, void (*)(void *, void *, void (*)(void *)))(q, job, area_worker);
+}
+#ifdef CPC_HOST_TEST
+void cpc_test_dispatch_area(void *session, const unsigned char *input) {
+    struct area_job job;
+    job.session = session;
+    for (unsigned i = 0; i < 17; ++i) job.request[i] = input[i];
+    area_on_queue(&job);
+}
+CF cpc_test_area(int mode, unsigned index) { return area_command(mode, index); }
+#endif
+
 /* one datagram from the Java side, sent; 0 or an error */
-static int video_send(void *session, const unsigned char *d, long n) {
-    if (n < 12 || d[0] != 'C' || d[1] != 'P' || d[2] != 'V' || d[3] != '2' || n - 12 > CPC_VIDEO_OUT_MAX) return -6705;
-    struct video_send c = { session, 0, d + 12, (unsigned long)(n - 12), 0 };
-    for (int i = 8; i < 12; i++) c.sid = c.sid << 8 | d[i];
+static int video_send(void *session, const unsigned char *token, const unsigned char *d, long n) {
+    if (n <= VIDEO_HEADER || d[0] != 'C' || d[1] != 'P' || d[2] != 'V' || d[3] != '4'
+            || n - VIDEO_HEADER > CPC_VIDEO_OUT_MAX || !same_token(token, d + 12)) return -6705;
+    struct video_send c = { session, 0, token, d + VIDEO_HEADER, (unsigned long)(n - VIDEO_HEADER), 0 };
+    for (int i = 4; i < 12; i++) c.sid = c.sid << 8 | d[i];
+    if (c.sid == ~0ULL) return -6705;
     void *queue = (void *)field(session, SES_EVENT_QUEUE);
     if (!queue || !field(session, SES_EVENT_CLIENT)) return -6735;
     FN(T_dispatch_sync_f, void (*)(void *, void *, void (*)(void *)))(queue, &c, video_send_on_queue);
@@ -1262,7 +1533,10 @@ static int video_send(void *session, const unsigned char *d, long n) {
 }
 
 /* the loop on a global queue: the Java side's answers for this session, until its event channel is gone */
-static void video_sender(void *session) {
+static void video_sender(void *arg) {
+    struct sender_owner *owner = arg;
+    void *session = owner->session;
+    unsigned char current[TOKEN_LEN];
     struct { unsigned short family, port; unsigned addr; unsigned char zero[8]; } at;
 #ifdef CPC_HOST_TEST
     struct sockaddr_in host;
@@ -1285,15 +1559,16 @@ static void video_sender(void *session) {
     if (fd < 0 || bound != 0) {
         LOG("### cp-climate: video: answers port %d not opened (%d, %d)\n", CPC_VIDEO_OUT, (int)fd, bound);
         if (fd >= 0) sys_close(fd);
+        FN(T_free, void (*)(void *))(owner);
         release(session);
         return;
     }
     sys_rcvtimeo(fd, 1);
     LOG("cp-climate: video: answers to the phone open on 127.0.0.1:%d\n", CPC_VIDEO_OUT);
-    static const unsigned long max = 12 + CPC_VIDEO_OUT_MAX;
+    static const unsigned long max = VIDEO_HEADER + CPC_VIDEO_OUT_MAX + 1;
     unsigned char *buf = FN(T_malloc, void *(*)(unsigned long))(max);
     int sent = 0, failed = 0, idle = 0, had_client = 0;
-    while (buf) {
+    while (buf && video_token(current) && same_token(current, owner->token) && video_negotiated()) {
         int has = field(session, SES_EVENT_CLIENT) != 0;
         had_client |= has;
         if (!has && (had_client || idle > 600)) break;   /* session over, or never ready in a minute */
@@ -1304,28 +1579,34 @@ static void video_sender(void *session) {
             continue;
         }
         idle = 0;
-        if (n == 4 && buf[0] == 'Q' && buf[1] == 'U' && buf[2] == 'I' && buf[3] == 'T') break;
-        int err = video_send(session, buf, n);
+        if (!video_token(current) || !same_token(current, owner->token)) break;
+        int err = video_send(session, owner->token, buf, n);
         if (err) {
             if (failed++ < 20) LOG("### cp-climate: video: answer not sent: %d\n", err);
         } else if (sent++ < 20) {
-            LOG("cp-climate: video: answer %d sent (%d bytes)\n", sent, (int)n - 12);
+            LOG("cp-climate: video: answer %d sent (%d bytes)\n", sent, (int)n - VIDEO_HEADER);
         }
     }
     if (buf) FN(T_free, void (*)(void *))(buf);
     sys_close(fd);
     LOG("cp-climate: video: answers closed (%d sent, %d failed)\n", sent, failed);
+    FN(T_free, void (*)(void *))(owner);
     release(session);
 }
 
-static void video_sender_start(void *session) {
+static void video_sender_start(void *session, const unsigned char *token) {
     if (!session) return;
-    FN(T_CFRetain, void *(*)(void *))(session);
+    struct sender_owner *owner = FN(T_malloc, void *(*)(unsigned long))(sizeof *owner);
+    if (!owner) return;
+    owner->session = FN(T_CFRetain, void *(*)(void *))(session);
+    for (int i = 0; i < TOKEN_LEN; ++i) owner->token[i] = token[i];
     void *q = FN(T_dispatch_get_global_queue, void *(*)(long, unsigned long))(0, 0);
-    FN(T_dispatch_async_f, void (*)(void *, void *, void (*)(void *)))(q, session, video_sender);
+    FN(T_dispatch_async_f, void (*)(void *, void *, void (*)(void *)))(q, owner, video_sender);
 }
 
 #ifdef CPC_HOST_TEST
-int cpc_test_video_send(void *session, const unsigned char *d, long n) { return video_send(session, d, n); }
-void cpc_test_video_sender(void *session) { video_sender(session); }
+int cpc_test_video_send(void *session, const unsigned char *d, long n) {
+    unsigned char token[TOKEN_LEN];
+    return video_token(token) ? video_send(session, token, d, n) : -6735;
+}
 #endif

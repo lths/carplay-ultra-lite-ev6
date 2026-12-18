@@ -20,6 +20,9 @@ public final class ChargingReaderTest {
         public String symbol(Object v, String type) { return v instanceof Enum ? ((Enum<?>) v).name() : null; }
     }
     public static void main(String[] args) {
+        check("Park response age includes time in the vehicle service",
+                ChargePort.fresh(100, 1600) && !ChargePort.fresh(100, 1601)
+                && !ChargePort.fresh(100, 99) && !ChargePort.fresh(-1, 0));
         Fields f = new Fields();
         f.data.put("getChargingStatus", 1); f.data.put("getVCMS_EvsePwrDis", 72); f.data.put("getRemainChargingTime", 65);
         ChargingData.Sample s = ChargingReader.project(f, "unverified", "unverified");

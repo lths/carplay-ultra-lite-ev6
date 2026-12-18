@@ -7,3 +7,8 @@
   GPL-3.0-or-later, with an additional term under GPLv3 §7(b); see `NOTICE`.
 - `recipes/cp-climate-theme-fc7.recipe` and `lib/libcpultheme.so` derive their iAP2 gate pattern from the
   E-GMP CarPlay EV Routing mod (GPL-3.0-or-later).
+
+The EV6 wired build accepts the original 1.1.2 theme library or the 1.1.6 library with
+USB session start. Both use the same fc7 recipe. The USB message format and negotiation
+behavior are based on Universal CarPlay Ultra 1.1.6. The supplied distributions include
+compiled JNI code without its corresponding source. Keep these optional builds local.

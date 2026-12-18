@@ -26,6 +26,15 @@ public final class EnergyAndIntakeTest {
         check("unplugged state hides old power/time and unknown conditioning", VehiclePage.NONE.equals(v.get("charge_power")) && VehiclePage.NONE.equals(v.get("charge_remaining")) && VehiclePage.NONE.equals(v.get("charge_conditioning")));
         s.state = ChargingData.State.UNKNOWN;
         check("unknown state does not display leftover charging power", VehiclePage.NONE.equals(ChargingData.values(s, 61, 200, false, 0).get("charge_power")));
+        VehicleEvents cached = monitor();
+        cached.update(5000, 60, ChargingData.State.CHARGING, 5000, 1);
+        List<VehicleEvents.Event> partial = cached.update(5000, 60, ChargingData.State.CHARGING, 10000, 1);
+        check("same charge snapshot counts once, new indicator counts independently",
+                !has(partial, "Charging started") && has(partial, "Battery conditioning active"));
+        check("distinct charge reading confirms start", has(cached.update(15000, 60, ChargingData.State.CHARGING, 1), "Charging started"));
+        for (long t = 20000; t <= 60000; t += 5000) cached.update(t, 60, ChargingData.State.UNKNOWN, -1);
+        cached.update(65000, 60, ChargingData.State.IDLE, 0);
+        check("unknown gaps rebaseline both signals", cached.update(70000, 60, ChargingData.State.IDLE, 0).isEmpty());
         VehicleEvents e = monitor();
         check("one noisy active sample creates no notification", e.update(5000, 60, ChargingData.State.CHARGING, 0).isEmpty());
         check("two active samples create one real start event", has(e.update(10000, 60, ChargingData.State.CHARGING, 0), "Charging started"));

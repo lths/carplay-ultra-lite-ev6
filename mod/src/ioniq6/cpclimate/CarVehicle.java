@@ -41,6 +41,16 @@ final class CarVehicle extends Thread implements VehiclePage.Listener {
     static final String LIGHTS_REQUEST = "cpc-lights-req", LIGHTS_STATE = "cpc-lights-state";
     static final String S_CAR = "Vehicle", S_LIGHTS = "Ambient light", S_OPEN = "Head unit";
     static final String S_COMFORT = "Comfort", S_CHARGING = "Charging", S_BODY = "Body";
+    static volatile boolean tireCodes;
+    static final String TRIP = "Trip and Energy", TIRES = "Tire status codes";
+    static final String[] CORNERS = {"Front left", "Front right", "Rear left", "Rear right"};
+    static final String[][] ENERGY_ROWS = {
+            {"trip_time", "Time observed", "clock"}, {"used", "Net use · estimate", "bolt"},
+            {"drive", "Driving · estimate", "car"}, {"hvacKwh", "Cabin · estimate", "fan"},
+            {"otherKwh", "Pack and accessories · estimate", "bolt"}, {"capacity", "Battery profile", "battery.100"},
+            {"climate_w", "Cabin power", "fan"}, {"pack_w", "Battery thermal power", "thermometer.medium"},
+            {"other_w", "Accessory power", "bolt"}
+    };
     static final String OPEN_DASHBOARD = "open_dashboard";
     static final String DASHBOARD_COMPONENT = "ioniq6.cpclimate.dashboard/ioniq6.cpclimate.DashboardActivity";
     // Reserve the removed Radio/resume slot so subsequent readings and shortcuts keep their IIDs.
@@ -93,6 +103,7 @@ final class CarVehicle extends Thread implements VehiclePage.Listener {
     private final int[] txTyres = { -1, -1, -1, -1 };
     private final VehicleEvents events = new VehicleEvents();
     private final ChargePort chargePort = new ChargePort();
+    private volatile VehicleState chargeOwner;
     private IBinder hscan;
     private int failures;
 
@@ -150,7 +161,7 @@ final class CarVehicle extends Thread implements VehiclePage.Listener {
 
     static VehiclePage describe(VehiclePage page, String model, java.util.Set<String> have, boolean lightsOn, boolean rearHeat) {
         page.sectionName(S_CAR, model);
-        page.tile(S_CAR, "car").tile(S_LIGHTS, "lightbulb").tile(S_OPEN, "square.grid.2x2");
+        page.tile(S_CHARGING, "powerplug").tile(S_COMFORT, "fan").tile(TRIP, "bolt.car");
         // Keep the complete schema even when an optional app is absent. Removing rows changes the iids
         // the phone cached at connect, putting e.g. odometer values under the range label.
         page.button(S_CAR, "open_home", "Car home screen", "house");
@@ -194,7 +205,18 @@ final class CarVehicle extends Thread implements VehiclePage.Listener {
                 { "trip_eff", "Estimated efficiency", "bolt" }, { "targets", "AC / DC targets", "powerplug" },
                 { "charge_added", "Estimated energy added", "bolt" } };
         for (int i = 0; i < metrics.length; i++)
-            page.line(i < 3 ? S_BODY : S_CHARGING, metrics[i][0], metrics[i][1], metrics[i][2]);
+            page.line(i == 0 ? S_BODY : i < 3 ? TRIP : S_CHARGING, metrics[i][0], metrics[i][1], metrics[i][2]);
+        for (String[] row : ENERGY_ROWS) page.line(TRIP, row[0], row[1], row[2]);
+        page.line(S_OPEN, "connection", "CarPlay connection", "iphone");
+        page.button(S_OPEN, "open_connections", "Switch phone or connection", "iphone");
+        if (tireCodes) for (int i = 0; i < CORNERS.length; ++i)
+            page.line(TIRES, "tire_" + i, CORNERS[i] + " · raw status", "car");
+        if (ViewAreas.mode >= 3) {
+            page.button(S_OPEN, "dock_bottom", "Bottom dock with climate", "display");
+            page.button(S_OPEN, "dock_side", "Side dock", "display");
+            if (ViewAreas.mode == 4) page.button(S_OPEN, "dock_split", "Preview split for 15 s", "display");
+            page.line(S_OPEN, "layout_result", "Layout request", "info.circle");
+        }
         if (rearHeat) RearSeatHeat.describe(page, S_COMFORT);
         page.pinSection(S_CAR, VehiclePage.BASE).pinSection(S_LIGHTS, VehiclePage.BASE + 16)
                 .pinSection(S_OPEN, VehiclePage.BASE + 32).pinSection(S_COMFORT, VehiclePage.BASE + 0x1000)
@@ -204,9 +226,77 @@ final class CarVehicle extends Thread implements VehiclePage.Listener {
         for (int i = 0; i < COMFORT_ROWS.length; i++) page.pinItem(COMFORT_ROWS[i], VehiclePage.BASE + 0x1100 + 16L * i);
         for (int i = 0; i < CHARGING_ROWS.length; i++) page.pinItem(CHARGING_ROWS[i], VehiclePage.BASE + 0x2100 + 16L * i);
         page.pinSection(S_BODY, VehiclePage.BASE + 0x3000);
+        page.pinSection(TRIP, VehiclePage.BASE + 0x4000);
+        for (int i = 0; i < ENERGY_ROWS.length; i++)
+            page.pinItem(ENERGY_ROWS[i][0], VehiclePage.BASE + 0x4100 + 16L * i);
+        if (tireCodes) {
+            page.pinSection(TIRES, VehiclePage.BASE + 0x6000);
+            for (int i = 0; i < CORNERS.length; i++) page.pinItem("tire_" + i, VehiclePage.BASE + 0x6100 + 16L * i);
+        }
+        String[] options = { "connection", "open_connections", "dock_bottom", "dock_side", "dock_split", "layout_result" };
+        for (int i = 0; i < options.length; ++i)
+            if (page.item(options[i]) != null) page.pinItem(options[i], VehiclePage.BASE + 0x7000 + 16L * i);
         for (int i = 0; i < metrics.length; i++) page.pinItem(metrics[i][0], VehiclePage.BASE + 0x3200 + 16L * i);
         for (int i = 0; i < body.length; i++) page.pinItem(body[i][0], VehiclePage.BASE + 0x3100 + 16L * i);
         return page;
+    }
+
+    static void tripValues(Map<String, Object> fresh, EvData data) {
+        int seconds = data.integer("seconds");
+        fresh.put("trip_time", seconds >= 0 && data.number("tripKm") >= 0
+                ? EvData.format("%d h %02d min", seconds / 3600, seconds / 60 % 60) : VehiclePage.NONE);
+        for (String key : new String[]{"used", "drive", "hvacKwh", "otherKwh", "capacity"}) {
+            double value = data.number(key);
+            fresh.put(key, value >= 0 && value <= 100
+                    ? EvData.format("capacity".equals(key) ? "%.1f kWh" : "~%.2f kWh", value) : VehiclePage.NONE);
+        }
+        for (String key : new String[]{"climate", "pack", "other"}) {
+            double watts = data.number(key);
+            fresh.put(key + "_w", watts >= 0 && watts <= 30000 ? EvData.format("%.2f kW", watts / 1000) : VehiclePage.NONE);
+        }
+    }
+
+    /** The provider owns switching. Report only what a live vehicle lane confirms. */
+    static final class Connection {
+        private long openedAt = -1, session;
+        private String previous;
+        synchronized void selecting(long owner, String transport, long now) {
+            session = owner;
+            previous = transport;
+            openedAt = now;
+        }
+        synchronized String label(long owner, String transport, boolean usbAvailable, long now) {
+            String state = "wireless".equals(transport) && usbAvailable ? "wireless · USB available" : transport;
+            if (openedAt < 0) return state;
+            if (now < openedAt || now - openedAt >= 60000) {
+                openedAt = -1;
+                return state;
+            }
+            if (!"unknown".equals(transport) && (session != owner || !transport.equals(previous))) {
+                openedAt = -1;
+                return transport + " · reconnected";
+            }
+            return state + " · awaiting selection";
+        }
+    }
+
+    private final Connection connection = new Connection();
+    private String transport(VehicleState vs) {
+        String link = lanes[0].linkFor(vs);
+        return "unknown".equals(link) ? lanes[1].linkFor(vs) : link;
+    }
+
+    static String tireCode(int code, boolean park) {
+        return park && code >= 0 && code < 255 ? "Code " + code : VehiclePage.NONE;
+    }
+
+    private boolean parked() {
+        long start = android.os.SystemClock.elapsedRealtime();
+        try {
+            int code = CarApi.code(ParkedVideo.IFACE, "getGearPStatus", "()I");
+            return code >= 0 && CarClimate.readInt(CarClimate.service(ParkedVideo.SERVICE), ParkedVideo.IFACE, code) == 1
+                    && ChargePort.fresh(start, android.os.SystemClock.elapsedRealtime());
+        } catch (Exception unavailable) { return false; }
     }
 
     /** IBCMListener sends four unlock states, four door states, then trunk and hood. */
@@ -296,6 +386,8 @@ final class CarVehicle extends Thread implements VehiclePage.Listener {
             screens.put(s[0], i);
             have.add(s[0]);
         }
+        Intent connections = launch("com.daudio.app.phoneprojection/com.daudio.app.phoneprojection.settings.ui.DeviceConnectionSettings");
+        if (connections != null) screens.put("open_connections", connections);
         describe(page, model(product), have, !"0".equals(firstLine(new File(dir, LIGHTS_STATE))), rearHeat);
         // the phone takes the page from the description sent when CarPlay connects (the native part's
         // vehicleStateProtocolInfo, written at build time with every row): a unit without one of them differs
@@ -317,25 +409,38 @@ final class CarVehicle extends Thread implements VehiclePage.Listener {
     @Override
     public void pressed(final VehicleState owner, final String id) {
         final long session = video.sessionId();
-        queueAction(owner, session, new Runnable() {
+        if (session == 0 || !VsChannel.live(state, owner)) return;
+        CarClimate climate = CarClimate.instance;
+        if (climate != null && climate.comfortPressed(owner, id)) return;
+        queueAction(owner, session, new Action() {
             @Override
-            public void run() {
+            public void run(ChargePort.Active active) {
+                if (id.startsWith("dock_") || "open_connections".equals(id)) {
+                    if (!parked() || !active.current() || !video.carPlayVisible() || VideoUi.borrowed()) {
+                        out.log("VEH display change withheld, requires Park and foreground projection");
+                        return;
+                    }
+                    if (id.startsWith("dock_")) {
+                        ViewAreas.request(dir, lanes[0], owner, id, out);
+                        return;
+                    }
+                }
                 if (rearHeat && id.startsWith("rear_") && id.contains("_heat_")) {
-                    try { RearSeatHeat.press(id, out, video, session); }
+                    try { RearSeatHeat.press(id, out, active::current); }
                     catch (Exception t) { out.log("CAR " + id + " failed: " + t.getClass().getSimpleName()); }
                     return;
                 }
                 if ("charge_port_open".equals(id) || "charge_port_close".equals(id)) {
-                    String result = chargePort.request("charge_port_close".equals(id), lanes[0].isOpen() || lanes[1].isOpen());
+                    String result = chargePort.request("charge_port_close".equals(id), active);
+                    chargeOwner = owner;
                     out.log("VEH charge-port " + result);
                     return;
                 }
-                CarClimate climate = CarClimate.instance;
-                if (climate != null && climate.comfortPressed(owner, id)) return;
                 // HMG-API can finish installing the APK after DiPO started. Look for it on each tap.
                 boolean dashboard = OPEN_DASHBOARD.equals(id);
                 Intent i = dashboard ? launch(DASHBOARD_COMPONENT) : screens.get(id);
                 if (i == null) {
+                    if ("open_connections".equals(id)) out.log("VEH connection settings unavailable");
                     if (dashboard) {
                         out.log("VEH EV6 Dashboard activity unavailable");
                         new android.os.Handler(android.os.Looper.getMainLooper()).post(() ->
@@ -344,9 +449,13 @@ final class CarVehicle extends Thread implements VehiclePage.Listener {
                     }
                     return;
                 }
+                if (!active.current()) return;
                 VideoContext.Opening opening = video.opening(id, i.getComponent() == null ? i.getPackage() : i.getComponent().getPackageName());
                 try {
+                    String before = "open_connections".equals(id) ? transport(owner) : null;
+                    if (!active.current()) return;
                     context.startActivity(new Intent(i).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+                    if (before != null) connection.selecting(session, before, android.os.SystemClock.elapsedRealtime());
                     video.opened(opening, true);
                     out.log("VEH opened " + id);
                 } catch (Throwable t) {
@@ -370,9 +479,9 @@ final class CarVehicle extends Thread implements VehiclePage.Listener {
                 requestHmgConditioning(owner, session, on);
                 return;
             }
-            queueAction(owner, session, new Runnable() {
+            queueAction(owner, session, new Action() {
                 @Override
-                public void run() {
+                public void run(ChargePort.Active active) {
                     if (launchpad == null) return;
                     precondAskedAt = System.currentTimeMillis();
                     precondAskedOn = on;
@@ -389,9 +498,9 @@ final class CarVehicle extends Thread implements VehiclePage.Listener {
             return;
         }
         if (!"lights".equals(id)) return;
-        queueAction(owner, session, new Runnable() {
+        queueAction(owner, session, new Action() {
             @Override
-            public void run() {
+            public void run(ChargePort.Active active) {
                 lightsAskedAt = System.currentTimeMillis();
                 File request = new File(dir, LIGHTS_REQUEST);
                 try {
@@ -407,18 +516,21 @@ final class CarVehicle extends Thread implements VehiclePage.Listener {
         });
     }
 
-    private void queueAction(VehicleState owner, long session, Runnable action) {
-        if (session == 0 || !VsChannel.owns(state, owner)) return;
-        long queuedAt = android.os.SystemClock.elapsedRealtime();
+    private interface Action { void run(ChargePort.Active active); }
+
+    private void queueAction(VehicleState owner, long session, Action action) {
+        long queuedAt = System.nanoTime();
+        ChargePort.Active active = () -> session != 0 && video.sessionId() == session
+                && VsChannel.live(state, owner) && SessionCommandQueue.fresh(queuedAt, System.nanoTime());
+        if (!active.current()) return;
         if (!work.offer(() -> {
-            if (video.sessionId() == session && VsChannel.owns(state, owner)
-                    && android.os.SystemClock.elapsedRealtime() - queuedAt < 5000) action.run();
+            if (active.current()) action.run(active);
         })) out.log("VEH action withheld: queue full");
     }
 
     private void requestHmgConditioning(VehicleState owner, long session, boolean on) {
-        queueAction(owner, session, () -> {
-            String result = ConditioningClient.request(on ? Conditioning.START : Conditioning.STOP);
+        queueAction(owner, session, active -> {
+            String result = ConditioningClient.request(on ? Conditioning.START : Conditioning.STOP, active);
             out.log("VEH preconditioning " + (on ? "start: " : "stop: ") + result);
             String shown = "ok conditioning started".equals(result) ? "Start accepted"
                     : "ok conditioning stopped".equals(result) ? "Stop accepted" : result;
@@ -468,15 +580,31 @@ final class CarVehicle extends Thread implements VehiclePage.Listener {
         ChargingReader charging = null;
         boolean auxWarned = false;
         startWorker();
+        java.util.Timer expiry = new java.util.Timer("cp-vehicle-expiry", true);
+        VehicleState previous = null;
+        long firstSample = -1;
         String last = null;
         while (true) {
             try {
-                Thread.sleep(PERIOD_MS);
-                VehicleState vs = VsChannel.current(state);
-                if (vs == null || !(lanes[0].isOpen() || lanes[1].isOpen())) continue;
+                final VehicleState vs;
+                synchronized (state) {
+                    if (state[0] == previous || !VsChannel.live(state, state[0]) || state[0].paged == null) state.wait(PERIOD_MS);
+                    vs = state[0];
+                    if (!VsChannel.live(state, vs) || vs.paged == null) continue;
+                }
+                if (previous != vs) {
+                    events.session(0);
+                    previous = vs;
+                    firstSample = android.os.SystemClock.elapsedRealtime();
+                    VehicleHub.refresh();
+                }
                 long session = video.sessionId();
+                if (session == 0) continue;
                 Map<String, Object> fresh = new LinkedHashMap<String, Object>();
+                long started = android.os.SystemClock.elapsedRealtime();
                 EvData ev = VehicleHub.snapshot(false);
+                // Both lanes may have changed within a single DiPO projection.
+                if (ev != null && ev.at < firstSample) ev = null;
                 int distanceUnit = ev == null ? intCall(USM, CarApi.USM, txUnit, -1) : ev.integer("unit");
                 boolean miles = distanceUnit == 1, unitKnown = miles || distanceUnit == 0;
                 float soc = ev == null ? floatCall(txSoc) : (float)ev.number("soc");
@@ -492,6 +620,17 @@ final class CarVehicle extends Thread implements VehiclePage.Listener {
                 fresh.put("trip_eff", !unitKnown || Double.isNaN(efficiency) ? VehiclePage.NONE :
                         miles ? EvData.format("~%.1f mi/kWh", efficiency / VehicleReading.KM_PER_MILE)
                                 : EvData.format("~%.1f km/kWh", efficiency));
+                tripValues(fresh, data);
+                String link = transport(vs);
+                fresh.put("connection", connection.label(session, link, "wireless".equals(link)
+                        && CarPlayStart.usbAvailable(), android.os.SystemClock.elapsedRealtime()));
+                if (ViewAreas.mode >= 3) fresh.put("layout_result", ViewAreas.status(vs));
+                int[] codes = {-1, -1, -1, -1};
+                boolean showCodes = tireCodes && parked();
+                for (int i = 0; i < codes.length; ++i) {
+                    try { codes[i] = hscanInt(txTyres[i], false); } catch (Exception unavailable) { /* optional */ }
+                    if (tireCodes) fresh.put("tire_" + i, tireCode(codes[i], showCodes));
+                }
                 fresh.put("targets", data.targets());
                 fresh.put("charge_added", data.quantity("added", "kWh"));
                 CarClimate climate = CarClimate.instance;
@@ -511,6 +650,7 @@ final class CarVehicle extends Thread implements VehiclePage.Listener {
                         fresh.put("lights", "1".equals(s));
                 } else fresh.put("lights", false);
                 String precond = "";
+                long indicatorAt = android.os.SystemClock.elapsedRealtime();
                 int indicator = intCall(BCM, CarApi.BCM, txCondIndicator, -1);
                 if (hmgConditioning) {
                     readHmgConditioning(fresh, session);
@@ -523,13 +663,16 @@ final class CarVehicle extends Thread implements VehiclePage.Listener {
                 } else fresh.put("precondition", false);
                 if (ev == null && charging == null)
                     charging = new ChargingReader(out::log, ChargingReader.configuredPowerUnit, ChargingReader.configuredTimeUnit);
+                long chargeAt = ev == null ? android.os.SystemClock.elapsedRealtime() : ev.at;
                 ChargingData.Sample energy = ev == null ? charging.sample() : ev.charge;
                 fresh.putAll(ChargingData.values(energy, soc, range, miles, indicator));
-                fresh.put("charge_port_request", chargePort.status);
+                fresh.put("charge_port_request", vs == chargeOwner ? chargePort.status : "No request");
                 // A read started on the previous connection must not confirm a transition in the next one.
-                if (video.sessionId() != session || !VsChannel.owns(state, vs)) continue;
+                long sampleAt = Math.min(started, chargeAt);
+                if (session == 0 || video.sessionId() != session || !VsChannel.live(state, vs)
+                        || android.os.SystemClock.elapsedRealtime() - sampleAt >= EvData.MAX_AGE) continue;
                 events.session(session);
-                List<VehicleEvents.Event> changes = events.update(android.os.SystemClock.elapsedRealtime(), soc, energy.state, indicator);
+                List<VehicleEvents.Event> changes = events.update(chargeAt, soc, energy.state, indicatorAt, indicator);
                 if (data.number("aux") >= 50) auxWarned = false;
                 if (!auxWarned && data.fields.containsKey("low") && data.number("aux") <= 40) {
                     auxWarned = true;
@@ -543,12 +686,27 @@ final class CarVehicle extends Thread implements VehiclePage.Listener {
                     }
                     lanes[1].deliver(vs, vs.posted());
                 }
-                Map<Long, Object> changed = page.update(fresh);
-                if (!changed.isEmpty()) lanes[1].deliver(vs, vs.fromCar(changed));
+                final long stamp = sampleAt;
+                List<VehicleState.Out> updates;
+                synchronized (vs) {
+                    vs.readingAt = stamp;
+                    updates = vs.fromCar(vs.paged.update(fresh));
+                }
+                expiry.schedule(new java.util.TimerTask() {
+                    @Override public void run() {
+                        if (!VsChannel.live(state, vs)) return;
+                        List<VehicleState.Out> stale;
+                        synchronized (vs) {
+                            if (vs.readingAt != stamp) return;
+                            stale = vs.fromCar(vs.paged.expire());
+                        }
+                        if (!stale.isEmpty()) lanes[1].deliver(vs, stale);
+                    }
+                }, Math.max(1L, EvData.MAX_AGE - (android.os.SystemClock.elapsedRealtime() - stamp)));
+                if (!updates.isEmpty()) lanes[1].deliver(vs, updates);
                 String seen = "soc " + soc + " range " + range + " km odometer " + odometer + " km unit " + (miles ? "mi" : "km")
                         + " | charging status " + energy.rawStatus + " finish " + energy.rawFinish
-                        + " time " + energy.rawTime + " | tyres " + hscanInt(txTyres[0], false) + " "
-                        + hscanInt(txTyres[1], false) + " " + hscanInt(txTyres[2], false) + " " + hscanInt(txTyres[3], false) + precond;
+                        + " time " + energy.rawTime + " | tyres " + java.util.Arrays.toString(codes) + precond;
                 if (!seen.equals(last)) {
                     out.log("VEH " + seen);
                     last = seen;
@@ -697,9 +855,9 @@ final class CarVehicle extends Thread implements VehiclePage.Listener {
         try {
             data.writeInterfaceToken(HSCAN_IFACE);
             if (withByte) data.writeByte((byte) 0);
-            hscan().transact(code, data, reply, 0);
+            if (!hscan().transact(code, data, reply, 0)) return -1;
             reply.readException();
-            return reply.readInt();
+            return reply.dataAvail() >= 4 ? reply.readInt() : -1;
         } finally {
             data.recycle();
             reply.recycle();

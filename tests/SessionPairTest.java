@@ -62,13 +62,26 @@ public class SessionPairTest {
         if (!fresh) fails++;
         SessionCommandQueue<String> commands = new SessionCommandQueue<>(state);
         VehicleState second = VsChannel.current(state);
-        boolean queued = commands.offer(second, java.util.Collections.singletonList("first"));
-        lanes[0].endSession();
+        boolean queued = !commands.offer(second, Collections.singletonList("offline"));
+        java.net.Socket left = new java.net.Socket(), right = new java.net.Socket();
+        lanes[0].attach(new VsChannel.Writer(left, null, null), second);
+        lanes[1].attach(new VsChannel.Writer(right, null, null), second);
+        queued &= commands.offer(second, java.util.Arrays.asList("first", "second"));
+        SessionCommandQueue.Batch<String> batch = commands.take();
+        boolean timed = batch.commands.size() == 2 && batch.inTime(batch.queuedAt)
+                && !batch.inTime(batch.queuedAt + 5000000000L);
+        System.out.println((timed ? "ok   " : "FAIL ") + "a slow first command exhausts the second command's deadline");
+        if (!timed) fails++;
+        lanes[0].detach(left);
+        queued &= batch.valid(state);
+        lanes[1].detach(right);
+        left.close(); right.close();
         VehicleState third = lanes[0].startSession();
-        boolean discarded = !commands.offer(second, java.util.Collections.singletonList("late"))
-                && commands.offer(third, java.util.Collections.singletonList("new"))
-                && commands.take().owner == third && !VsChannel.owns(state, second);
-        System.out.println((queued && discarded ? "ok   " : "FAIL ") + "projection end invalidates queued writes before the next connection");
+        boolean discarded = !batch.valid(state) && third != second
+                && !commands.offer(second, Collections.singletonList("late"))
+                && !commands.offer(third, Collections.singletonList("offline"))
+                && SessionCommandQueue.fresh(0, 4999999999L) && !SessionCommandQueue.fresh(0, 5000000000L);
+        System.out.println((queued && discarded ? "ok   " : "FAIL ") + "last lane invalidates work and surviving sibling preserves it");
         if (!queued || !discarded) fails++;
         boolean offline = !lanes[0].deliver(third, java.util.Collections.<VehicleState.Out>emptyList());
         System.out.println((offline ? "ok   " : "FAIL ") + "an idle panel loses readiness when both lanes are closed");

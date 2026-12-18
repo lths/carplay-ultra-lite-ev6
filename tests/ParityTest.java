@@ -35,6 +35,94 @@ public final class ParityTest {
     }
 
     public static void main(String[] args) throws Exception {
+        guardTests(args[0]);
+        usbTests(args[0]);
+        parity(args);
+    }
+
+    private static void guardTests(String root) throws Exception {
+        File dir = Files.createTempDirectory(new File(root).toPath(), "guard").toFile();
+        VsChannel.Log quiet = ignored -> {};
+        File guard = new File(dir, "guard");
+        String old = "1.3.3-ev6.22", version = CpClimate.VERSION;
+        long now = 2000000;
+        verify("guard records both starts and protects the third", StartupGuard.record(guard, old, now, quiet) == 1
+                && StartupGuard.record(guard, old, now, quiet) == 2 && StartupGuard.record(guard, old, now, quiet) == 0);
+        verify("upgrade begins its own protected window", StartupGuard.record(guard, version, now, quiet) == 1
+                && StartupGuard.record(guard, version, now, quiet) == 2 && StartupGuard.record(guard, version, now, quiet) == 0
+                && StartupGuard.record(guard, version, now + StartupGuard.WINDOW, quiet) == 1);
+        for (String header : new String[]{"", "version=?\n"}) {
+            Files.write(guard.toPath(), (header + now + "\n" + now + "\n").getBytes("US-ASCII"));
+            verify("legacy or unknown versions retain starts", StartupGuard.record(guard, version, now, quiet) == 0);
+        }
+        byte[] previous = Files.readAllBytes(guard.toPath());
+        verify("failed write preserves original history", new File(dir, "guard.tmp").mkdir()
+                && StartupGuard.record(guard, version, now + StartupGuard.WINDOW, quiet) == -1
+                && Arrays.equals(previous, Files.readAllBytes(guard.toPath())));
+        verify("unknown firmware stays unsupported", CarApi.receiverProfile("ef49c09b7ab5eb72298f9973443b66b3").contains("unverified")
+                && CarApi.receiverProfile(null).equals("unknown"));
+        verify("initialize negotiation", Negotiation.reset(dir, quiet));
+        try (FileOutputStream stale = new FileOutputStream(new File(dir, Negotiation.NAME))) {
+            verify("reset negotiation", Negotiation.reset(dir, quiet));
+            stale.write('3');
+            verify("old descriptor cannot overwrite discovery", "discovery".equals(Negotiation.describe(dir)));
+        }
+    }
+
+    private static void usbTests(String root) throws Exception {
+        verify("infer actual transport from the channel interface", "USB".equals(VsChannel.transport("ncm1"))
+                && "wireless".equals(VsChannel.transport("wlan0")) && "unknown".equals(VsChannel.transport("eth0")));
+        java.net.InetAddress v4 = java.net.InetAddress.getByName("192.0.2.2");
+        java.net.InetAddress v6 = java.net.InetAddress.getByName("fe80::2%2");
+        List<String> ipv4 = CarPlayStart.addresses(Collections.enumeration(Arrays.asList(v4)));
+        List<String> ipv6 = CarPlayStart.addresses(Collections.enumeration(Arrays.asList(v4, v6)));
+        verify("prefer link local USB IPv6 without scope", ipv6.size() == 1 && ipv6.get(0).startsWith("fe80:")
+                && !ipv6.get(0).contains("%") && ipv4.equals(Arrays.asList("192.0.2.2")));
+        File file = new File(root, "test-airplay");
+        Files.write(file.toPath(), "pi=test-pi\n".getBytes("UTF-8"));
+        verify("incomplete receiver identity waits", CarPlayStart.identity(file) == null);
+        Files.write(file.toPath(), "pi=test-pi\ndeviceID=device\n".getBytes("UTF-8"));
+        String[] id = CarPlayStart.identity(file);
+        byte[] frame = CarPlayStart.frame(ipv4, id);
+        StringBuilder hex = new StringBuilder();
+        for (byte b : frame) hex.append(String.format("%02x", b & 255));
+        verify("USB 0x4301 frame matches the themed fixture", hex.toString().equals(
+                "40400067430100120000000e00003139322e302e322e32000008000200001b58000b000364657669636500000c0004746573"
+                + "742d706900000c00053935302e372e31000009000631392e3000001b0007000f0000343443394641333145430000080001000003d9"));
+        List<String> calls = new ArrayList<>(), logs = new ArrayList<>();
+        CarPlayStart.Provider p = new CarPlayStart.Provider((mode, bytes) -> {
+            calls.add(mode + (bytes == null ? "-" : "+"));
+            return 0;
+        }, logs::add);
+        verify("no other provider and a known identity required", p.refresh(true, ipv4, null)
+                && !p.refresh(false, ipv4, id) && calls.isEmpty());
+        verify("declare once and arm USB only", p.refresh(true, Collections.emptyList(), id)
+                && p.refresh(true, ipv4, id) && p.refresh(true, ipv4, id)
+                && calls.equals(Arrays.asList("2-", "1+")));
+        verify("replace changed USB address, clear, reconnect and yield", p.refresh(true, ipv6, id)
+                && p.refresh(true, Collections.emptyList(), id) && p.refresh(true, ipv4, id)
+                && !p.refresh(false, ipv4, id)
+                && calls.equals(Arrays.asList("2-", "1+", "1-", "1+", "1-", "1+", "1-")));
+        verify("session logs omit identity and addresses", !logs.toString().contains("test-pi")
+                && !logs.toString().contains("192.0.") && !logs.toString().contains("fe80"));
+        String declined = CarPlayStart.status(3, 1, 3, 1, -12);
+        verify("redacted USB offer, selection and reason", declined.contains("offered=USB+wireless")
+                && declined.contains("transport=USB") && declined.contains("start request refused")
+                && CarPlayStart.status(0, 0, -1, 0, -4).contains("no matching transport"));
+        CarPlayStart.Provider retry = new CarPlayStart.Provider((mode, bytes) -> -10, logs::add);
+        for (int i = 0; i < 9; i++) if (!retry.refresh(true, ipv4, id)) throw new AssertionError("early exit");
+        verify("USB retry budget and last failure", !retry.refresh(true, ipv4, id)
+                && logs.get(logs.size()-1).contains("retries exhausted attempts=10 code=-10 reason=library unavailable"));
+        calls.clear();
+        CarPlayStart.Provider occupied = new CarPlayStart.Provider((mode, bytes) -> {
+            calls.add(String.valueOf(mode));
+            return -21;
+        }, logs::add);
+        verify("owned slot ends experiment without clearing a peer", !occupied.refresh(true, ipv4, id)
+                && occupied.clear() && calls.equals(Arrays.asList("2")));
+    }
+
+    private static void parity(String[] args) throws Exception {
         ListenerLayout body = ListenerLayout.inspect(Body.class, Stub.class, true);
         verify("resolved reordered BCM callbacks", body.heating == 31 && body.digitalKey == 13 && body.modem == 2 && body.last == 31);
         verify("unknown array reply blocks registration", ListenerLayout.inspect(Unknown.class, Extra.class, true) == null);

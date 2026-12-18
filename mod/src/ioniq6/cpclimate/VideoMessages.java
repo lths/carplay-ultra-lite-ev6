@@ -1,5 +1,9 @@
 package ioniq6.cpclimate;
 
+import java.io.File;
+import java.io.FileOutputStream;
+import java.io.IOException;
+import java.security.SecureRandom;
 import java.net.DatagramPacket;
 import java.net.DatagramSocket;
 import java.net.InetAddress;
@@ -11,19 +15,8 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
-/**
- * CarPlay video, stage 2: the phone's playback messages. The native /command hook (hooks.c
- * cpc_command_hook) answers them 200 instead of DiPO's 451 and passes each one here as a datagram
- * on 127.0.0.1:PORT: "CPV1", the X-Apple-StreamID (8 bytes, big-endian), the request body. The body
- * is a plist {params: {data: bplist(message)}}; the message is what DiPlay's VideoInCar reads
- * (type insertPlayQueueItem, setRate, seek, stop, getProperty, ...). Content URLs are cut to their
- * host in the log: they can carry tokens.
- *
- * Stage 3: requests (kind=request: playbackInfo, seek, property) are answered the way DiPlay's
- * VideoInCar answers them (from Apple's AirPlay web app), with no player yet: playbackInfo says
- * "loading". Each answer goes to the native sender (hooks.c video_sender) as a datagram on
- * 127.0.0.1:OUT_PORT: "CPV2", the stream id (8 bytes, big-endian), the body {params: {data: bplist}}.
- */
+/** Session-bound loopback transport. CPV3 requests and CPV4 replies carry
+ * an eight-byte big-endian stream ID, a 16-byte session token and a plist. */
 final class VideoMessages extends Thread {
     static final int PORT = 7136, OUT_PORT = 7137;
     static final int MAX_SHOWN = 600;
@@ -34,14 +27,20 @@ final class VideoMessages extends Thread {
     Object itemUuid;
     DatagramSocket answers;
 
-    VideoMessages(VsChannel.Log out) {
+    static final int HEADER = 28;
+    static final String TOKEN = "cpc-video-token", ENABLE = "cpc-xenable";
+    private static volatile byte[] ticket;
+    private final File dir;
+
+    VideoMessages(File dir, VsChannel.Log out) {
         super("cp-climate-video-messages");
         this.out = out;
+        this.dir = dir;
         setDaemon(true);
         instance = this;
     }
 
-    // ---- the video engine (tools/video, merged into hooks.jar by build.sh; absent in a plain build) ----
+    // Merged into hooks.jar by tools/build_video.py.
 
     static volatile VideoMessages instance;
     static volatile Method engineMessage, engineShow;
@@ -54,7 +53,7 @@ final class VideoMessages extends Thread {
             Class<?> v = Class.forName("ioniq6.cpclimate.video.Video", true, VideoMessages.class.getClassLoader());
             v.getMethod("init", android.content.Context.class).invoke(null, context);
             engineMessage = v.getMethod("onMessage", long.class, long.class, Map.class);
-            engineShow = v.getMethod("onShowRequested", long.class);
+            engineShow = v.getMethod("onShowRequested", long.class, long.class);
             engineStop = v.getMethod("onParkLost", String.class);
             engineSession = v.getMethod("onSession", long.class);
             return true;
@@ -67,23 +66,78 @@ final class VideoMessages extends Thread {
         }
     }
 
-    /** Block new work until the player's main-thread transition has been enqueued. */
-    static void sessionChanged(long next) {
-        session = 0;
-        VideoMessages v = instance;
-        if (v != null) {
-            v.outbox.clear();
-            v.itemUuid = null;
-        }
+    static void publish(File dir, String name, byte[] value) throws IOException {
+        File tmp = new File(dir, name + ".tmp");
         try {
-            if (engineSession == null) return;
+            try (FileOutputStream os = new FileOutputStream(tmp)) { os.write(value); }
+            if (!tmp.renameTo(new File(dir, name))) throw new IOException("video state rename");
+        } finally { tmp.delete(); }
+    }
+
+    static boolean revoke(File dir, String name) {
+        File file = new File(dir, name);
+        try {
+            if (!file.exists() || file.delete()) return true;
+            // A zero-length file authorizes neither a capability nor a message.
+            try (FileOutputStream ignored = new FileOutputStream(file)) { return true; }
+        } catch (IOException | SecurityException failed) { return false; }
+    }
+
+    static synchronized void disable(File dir, VsChannel.Log log, String why) {
+        VideoUi.enabled = false;
+        VideoUi.endSession(session);
+        session = 0;
+        ticket = null;
+        boolean cleared = revoke(dir, ENABLE) & revoke(dir, TOKEN);
+        if (instance != null) instance.outbox.clear();
+        log.log("VIDEO playback disabled " + why + (cleared ? "" : " (state removal failed, restart required)"));
+        stopEngine(why);
+    }
+
+    /** Publish a new ticket only after the player has queued the transition. */
+    static synchronized void sessionChanged(long next) {
+        VideoUi.endSession(session);
+        session = 0;
+        ticket = null;
+        VideoMessages v = instance;
+        if (v == null) return;
+        v.outbox.clear();
+        v.itemUuid = null;
+        try {
+            if (!revoke(v.dir, TOKEN)) throw new IOException("token removal");
+            if (engineSession == null) {
+                if (next != 0) throw new IllegalStateException("engine unavailable");
+                return;
+            }
             engineSession.invoke(null, next);
+            if (next == 0 || !VideoUi.enabled) return;
+            byte[] fresh = new byte[16];
+            new SecureRandom().nextBytes(fresh);
+            publish(v.dir, TOKEN, fresh);
+            ticket = fresh;
             session = next;
         } catch (Throwable t) {
-            VideoUi.enabled = false;
-            stopEngine("CarPlay session change failed");
-            engineLog("session change failed: " + t.getClass().getSimpleName());
+            disable(v.dir, v.out, "session change failed " + t.getClass().getSimpleName());
         }
+    }
+
+    private static byte[] ticketFor(long owner) {
+        byte[] key = ticket;
+        return owner != 0 && owner == session ? key : null;
+    }
+
+    static boolean negotiated() {
+        VideoMessages v = instance;
+        if (v == null) return false;
+        int mask = Negotiation.options(v.dir);
+        return mask >= 0 && (mask & 2) != 0;
+    }
+
+    static boolean matches(byte[] packet, int length, byte[] key) {
+        if (key == null || key.length != 16 || length < HEADER || length > packet.length) return false;
+        int difference = 0;
+        for (int i = 0; i < key.length; ++i) difference |= packet[12+i] ^ key[i];
+        return difference == 0;
     }
 
     /** the engine's answer or notification to the phone */
@@ -104,10 +158,12 @@ final class VideoMessages extends Thread {
 
     @Override
     public void run() {
-        try {
-            DatagramSocket s = new DatagramSocket(null);
-            s.setReuseAddress(true);
+        try (DatagramSocket s = new DatagramSocket(null)) {
             s.bind(new InetSocketAddress(InetAddress.getByName("127.0.0.1"), PORT));
+            synchronized (VideoMessages.class) {
+                if (!VideoUi.enabled) return;
+                publish(dir, ENABLE, new byte[]{'1'});
+            }
             out.log("VIDEO playback messages listening on 127.0.0.1:" + PORT + " (experiment)");
             byte[] buf = new byte[65536];
             while (true) {
@@ -117,6 +173,7 @@ final class VideoMessages extends Thread {
                 if (owner == 0) continue;
                 try {
                     int n = p.getLength();
+                    if (!matches(buf, n, ticketFor(owner)) || !negotiated()) continue;
                     ++count;
                     Map<?, ?> m = message(buf, n);
                     // playbackInfo comes every second: logged for the first few, then every 30th
@@ -132,7 +189,7 @@ final class VideoMessages extends Thread {
                 }
             }
         } catch (Throwable t) {
-            out.log("VIDEO playback messages listener stopped: " + t.getClass().getSimpleName());
+            disable(dir, out, "message listener stopped " + t.getClass().getSimpleName());
         }
     }
 
@@ -144,9 +201,9 @@ final class VideoMessages extends Thread {
 
     /** the phone's message in a datagram from the native hook, or null */
     static Map<?, ?> message(byte[] b, int n) {
-        if (n < 12 || b[0] != 'C' || b[1] != 'P' || b[2] != 'V' || b[3] != '1') return null;
-        byte[] body = new byte[n - 12];
-        System.arraycopy(b, 12, body, 0, body.length);
+        if (n <= HEADER || n > b.length || b[0] != 'C' || b[1] != 'P' || b[2] != 'V' || b[3] != '3') return null;
+        byte[] body = new byte[n - HEADER];
+        System.arraycopy(b, HEADER, body, 0, body.length);
         Object outer = Bplist.decode(body);
         Object data = outer instanceof Map ? ((Map<?, ?>) outer).get("params") : null;
         data = data instanceof Map ? ((Map<?, ?>) data).get("data") : null;
@@ -185,7 +242,8 @@ final class VideoMessages extends Thread {
                             }
                             @SuppressWarnings("unchecked")
                             Map<String, Object> m = (Map<String, Object>) next[1];
-                            if ((Long) next[2] == session) sendNow((Long) next[0], m);
+                            byte[] key = ticketFor((Long)next[2]);
+                            if (key != null) sendNow((Long)next[0], m, key);
                         }
                     }
                 };
@@ -199,10 +257,10 @@ final class VideoMessages extends Thread {
     final java.util.concurrent.LinkedBlockingQueue<Object[]> outbox = new java.util.concurrent.LinkedBlockingQueue<Object[]>(256);
     Thread sender;
 
-    private void sendNow(long sid, Map<String, Object> reply) {
+    private void sendNow(long sid, Map<String, Object> reply, byte[] key) {
         try {
             if (answers == null) answers = new DatagramSocket();
-            byte[] d = datagram(sid, reply);
+            byte[] d = datagram(sid, reply, key);
             answers.send(new DatagramPacket(d, d.length, InetAddress.getByName("127.0.0.1"), OUT_PORT));
             if (++answered <= 10 || answered % 30 == 0) out.log("VIDEO answer " + answered + " stream=" + sid + " " + summary(reply));
         } catch (Exception e) {
@@ -210,17 +268,18 @@ final class VideoMessages extends Thread {
         }
     }
 
-    /** "CPV2", the stream id, the event-channel body {params: {data: bplist(answer)}} */
-    static byte[] datagram(long sid, Map<String, Object> answer) {
+    static byte[] datagram(long sid, Map<String, Object> answer, byte[] key) {
+        if (key == null || key.length != 16) throw new IllegalArgumentException("video session token required");
         Map<String, Object> params = new LinkedHashMap<String, Object>();
         params.put("data", Bplist.encode(answer));
         Map<String, Object> outer = new LinkedHashMap<String, Object>();
         outer.put("params", params);
         byte[] body = Bplist.encode(outer);
-        byte[] d = new byte[12 + body.length];
-        d[0] = 'C'; d[1] = 'P'; d[2] = 'V'; d[3] = '2';
+        byte[] d = new byte[HEADER + body.length];
+        d[0] = 'C'; d[1] = 'P'; d[2] = 'V'; d[3] = '4';
         for (int i = 0; i < 8; i++) d[4 + i] = (byte) (sid >>> (56 - 8 * i));
-        System.arraycopy(body, 0, d, 12, body.length);
+        System.arraycopy(key, 0, d, 12, key.length);
+        System.arraycopy(body, 0, d, HEADER, body.length);
         return d;
     }
 

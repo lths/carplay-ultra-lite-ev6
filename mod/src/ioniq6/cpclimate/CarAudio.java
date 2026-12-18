@@ -87,6 +87,7 @@ final class CarAudio extends Thread {
         final VehicleState owner;
         final long iid;
         final int stream, level;
+        final long queuedAt = System.nanoTime();
         AudioWrite(VehicleState owner, long iid, int stream, int level) {
             this.owner = owner;
             this.iid = iid;
@@ -150,7 +151,7 @@ final class CarAudio extends Thread {
             Long pct = OpackCodec.asLong(v);
             if (pct == null || txSet < 0) continue;
             long iid = LINKS[i][0];
-            if (readback == null || !readback.allows(owner, iid) || !VsChannel.owns(state, owner)) {
+            if (readback == null || !readback.allows(owner, iid) || !VsChannel.live(state, owner)) {
                 out.log("AUDIO volume withheld: current feedback unavailable");
                 continue;
             }
@@ -160,7 +161,7 @@ final class CarAudio extends Thread {
         if (m instanceof Boolean) {
             mine = true;
             if (readback != null && txMute >= 0 && txUnmute >= 0
-                    && readback.allows(owner, VehicleState.MUTE) && VsChannel.owns(state, owner))
+                    && readback.allows(owner, VehicleState.MUTE) && VsChannel.live(state, owner))
                 enqueue(new AudioWrite(owner, VehicleState.MUTE, -1, (Boolean) m ? 1 : 0));
         }
         return mine;
@@ -184,7 +185,7 @@ final class CarAudio extends Thread {
     }
 
     private synchronized void publish(VehicleState owner, int main, Map<Long, Object> fresh, boolean panelReady) throws Exception {
-        if (!VsChannel.owns(state, owner)) return;
+        if (!VsChannel.live(state, owner)) return;
         long now = SystemClock.elapsedRealtime();
         shown = new Readback(owner, main, now, fresh);
         if (!panelReady) {
@@ -213,11 +214,11 @@ final class CarAudio extends Thread {
                                 || !write.matches(VsChannel.current(state), readback.main)) continue;
                         if (write.iid == VehicleState.VOLUME && write.stream != currentMainStream()) continue;
                         if (write.iid == VehicleState.MUTE) {
-                            if (callOwned(write.owner, write.level == 1 ? txMute : txUnmute)) {
+                            if (callOwned(write, write.level == 1 ? txMute : txUnmute)) {
                                 muteOwner = write.level == 1 ? write.owner : null;
                                 out.log("AUDIO " + (write.level == 1 ? "muted" : "un-muted") + " for the phone");
                             }
-                        } else if (callOwned(write.owner, txSet, write.stream, write.level, 0)) {
+                        } else if (callOwned(write, txSet, write.stream, write.level, 0)) {
                             out.log("AUDIO stream " + write.stream + " set to " + write.level + " for the phone");
                         }
                     } catch (Throwable t) {
@@ -284,8 +285,8 @@ final class CarAudio extends Thread {
         return level >= 0 && level <= MAX_LEVEL ? current : 14;
     }
 
-    private boolean callOwned(VehicleState owner, int code, int... args) throws Exception {
-        return transact(owner, code, args) != null;
+    private boolean callOwned(AudioWrite write, int code, int... args) throws Exception {
+        return transact(write, code, args) != null;
     }
 
     /** a call taking ints and answering an int, a boolean or nothing (0) */
@@ -293,7 +294,7 @@ final class CarAudio extends Thread {
         return transact(null, code, args);
     }
 
-    private Integer transact(VehicleState owner, int code, int... args) throws Exception {
+    private Integer transact(AudioWrite write, int code, int... args) throws Exception {
         if (code < 0) throw new IllegalStateException("this firmware has no such call");
         IBinder b = CarClimate.service(SERVICE);
         if (b == null) throw new IllegalStateException("no " + SERVICE);
@@ -301,7 +302,12 @@ final class CarAudio extends Thread {
         try {
             data.writeInterfaceToken(IFACE);
             for (int a : args) data.writeInt(a);
-            if (owner != null && !VsChannel.owns(state, owner)) return null;
+            if (write != null) {
+                Readback feedback = shown;
+                if (!VsChannel.live(state, write.owner) || !SessionCommandQueue.fresh(write.queuedAt, System.nanoTime())
+                        || feedback == null || !feedback.allows(write.owner, write.iid)
+                        || !write.matches(write.owner, feedback.main)) return null;
+            }
             if (!b.transact(code, data, reply, 0)) throw new IllegalStateException("audio service rejected transaction");
             reply.readException();
             return reply.dataAvail() >= 4 ? reply.readInt() : 0;

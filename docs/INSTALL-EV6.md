@@ -1,9 +1,14 @@
-# EV6 ev6.22 update and test
+# EV6 ev6.25 update and test
 
-For the owner's existing installation, use **cp-climate-1.3.3-ev6.22-usb.zip**.
+For the owner's existing installation, use **cp-climate-1.3.3-ev6.25-usb.zip**.
 Use the standard build for an existing Wireless installation. The separate wired variant uses the same
 mod ID and version. Install only one. The two builds target the 2024 EV6 CVEV USA 260507.
-This update fixes video startup when the iPhone sends Play or requests the screen before the video item.
+The receiver applies each session's accepted theme and video features to the stream handlers.
+The video bridge now checks a separate token per connection and preserves large stream IDs.
+Keep video off unless testing in Park. Playback requires fresh Park and zero speed.
+The crash guard keeps two attempts per ten minutes. A recorded version change starts a fresh count.
+Older timestamp-only records still count until they expire or a session stays connected for a minute.
+This includes the ev6.22 fix for video startup when the iPhone sends Play or requests the screen before the video item.
 It also reports unsupported protection and returns to CarPlay if playback is rejected. Apple TV titles
 that require FairPlay remain unsupported. The ev6.21 USB, theme and climate features are included.
 It includes ev6.19’s filter for repeat requests for Kia’s active-call controls after answering in CarPlay.
@@ -28,18 +33,73 @@ The optional migration to EV Routing 0.5.2 and the shared theme is described in 
 
 1. Confirm HMG-API is **1.1.0-rc.1 or later**. The new video observer hooks require that version.
 2. Unzip the update USB ZIP. Copy **HMGAPI** and **CarPlayUltraLite-Logs** to the USB stick root.
-3. In HMG-API, select **Check USB updates**, install **CarPlay Ultra-Lite 1.3.3-ev6.22**, apply and restart the unit.
+3. In HMG-API, select **Check USB updates**, install **CarPlay Ultra-Lite 1.3.3-ev6.25**, apply and restart the unit.
    Keep the working official wireless mod and the existing theme-enabled routing mod enabled.
 4. Keep **CarPlay Ultra** on in this mod and the matching **CarPlay theme** on in the routing mod.
 5. Reconnect CarPlay. Remove the installation USB stick while establishing wireless CarPlay.
    If CarPlay still shows or opens Apple's **Radio** app, or the Climate controls remain absent, forget the car
    on both the head unit and the iPhone (**Settings → General → CarPlay**, plus Bluetooth), then pair again to
    refresh the cached vehicle description.
-6. Check for **1.3.3-ev6.22** under CarPlay's **Vehicle → Head unit** section.
+6. Check for **1.3.3-ev6.25** under CarPlay's **Vehicle → Head unit** section.
+
+### Parked checks for ev6.25
+
+Keep the current Wireless and routing providers for the standard update. The separate Wireless 2.2.0
+source patch and the offline calibration tool are not part of either update. Keep a known working
+update available. The new features have been checked with host simulations only.
+
+1. While parked, open **Vehicle → Trip and Energy**. Check observed time, distance and efficiency,
+   estimated energy use, the battery profile and power readings. A dash means the input or observation
+   period is missing. Net use is estimated from battery percentage and the detected capacity.
+   Reconnect and check that readings start unavailable. A stalled sample expires after 12 seconds.
+2. Answer an incoming call on the CarPlay touchscreen. Confirm the active screen stays with CarPlay.
+   A single missing call reading gets a short resample. Check normal hang-up, deliberate opening of
+   Kia Phone and Bluetooth fallback after an actual disconnect. This filter only addresses automatic
+   screen launches. Audio routing remains with the provider and Kia.
+3. After the call, try **Vehicle → Head unit → Switch phone or connection** with CarPlay in front.
+   When available, this opens Kia’s device selection screen. Choose a phone or connect USB using
+   the provider’s normal controls. Check the CarPlay connection row on return. USB availability
+   alone does not indicate a transfer. The selection indicator expires after one minute. No forced
+   disconnect or seamless call transfer is implemented.
+4. Optional settings take effect after a restart. Try one at a time.
+   - **Vehicle favorites** requests Charging, Comfort and Trip tiles. If iOS ignores the first
+     format, try the alternate format. The regular rows remain available.
+   - **Live CarPlay layout** requires Ultra, the Vehicle page, a 1920 × 720 main display and a
+     negotiated view-area offer. Use the Head unit buttons in Park with CarPlay visible.
+     The receiver can request a side or bottom dock. The split option requests a right-hand
+     1280 × 720 view and requests a full layout again after 15 seconds on the same connection.
+     A request confirms only local submission. Check what the iPhone actually draws and where
+     touches land. If the display stays narrow, request the bottom dock or restore **Use startup
+     dock only** and reconnect. This adds no second app to the unused part of the screen.
+   - **Tire status diagnostics** samples raw values when Park is confirmed. A dash means unavailable.
+     Verify wheel order and codes against Kia before interpreting anything. Use Kia’s own tire display
+     for pressures and warnings.
+5. For parked video, follow the clear-video test below. If the show request stalls for four seconds,
+   the receiver requests the screen back. On a decoder error, a successful keyframe request can produce
+   a four-second `VIDEO decoder observation` in the diagnostic log. A counter reset does not verify a
+   visible frame. No automatic screen restart is performed. Protected Apple TV video remains unsupported.
+6. Leave charge-door timing, disconnect-during-command, speed loss and delayed Park responses to the
+   automated fixtures. Verify charging transitions through normal use. Two distinct observations
+   are required and a data gap over 30 seconds starts a new baseline.
+
+### Parked checks for ev6.24
+
+Connect for over a minute, disconnect, then reconnect. Confirm the theme, climate controls
+and call screen still work. With video enabled, use the [clear video test](#wireless-video-check-for-ev622).
+In the USB diagnostic log look for `VEH session=`, `VEH SETUP end` and `VS0 transport ready`.
+`usbReady` and `wlanReady` describe available interfaces. The vehicle channel reports its
+actual interface as `link=wireless`, `link=USB` or `link=unknown`. A SETUP value of
+`discovery` means the receiver has yet to record a feature offer. Check that a replacement
+session has its own settings and the healthy-session message appears only after a full minute.
+For a parked video test, check for `videoPlayback=true` in the session log and
+`VIDEO eligibility Park and zero speed confirmed`. Disconnect while playing a clear item,
+reconnect and confirm the old item stays closed. Select the test video again and verify
+both picture and audio. Check call handling and climate controls after leaving the player.
+Test loss of Park and speed feedback only in the host fixtures.
 
 ## Wired setup
 
-Use **cp-climate-1.3.3-ev6.22-wired-usb.zip** only for standalone USB CarPlay without Wireless.
+Use **cp-climate-1.3.3-ev6.25-wired-usb.zip** only for standalone USB CarPlay without Wireless.
 For USB alongside Wireless, keep the standard build and its existing theme provider, then enable
 **Wired CarPlay Ultra**. Both options require working stock wired CarPlay.
 
@@ -56,7 +116,14 @@ For USB alongside Wireless, keep the standard build and its existing theme provi
    is suppressed in wired mode. Verify the Vehicle page, climate feedback, theme, call handling and reconnect.
    Re-pair if iOS cached an old layout. Check logs for \`VEH standalone theme armed\` on standalone installations.
    If another provider is active or the stock iAP2 library differs, standalone registration is withheld.
-5. To return to wireless use, disable both wired options, remove this mod’s USB network approval if unused,
+5. The local Universal 1.1.6 wired variant adds **Experimental USB session start**, off by default.
+   First complete a normal USB session to save the receiver identity. To test while parked, turn
+   the experiment on, restart, reconnect over USB and check for `VEH USB session declared`,
+   `armed 0x4301` and an increase in `sent` when the phone offers availability. Unplug and
+   check for `clear code=0`, then reconnect. The log includes the offered transport,
+   selected transport and a reason for failed requests. Repeated failures stop after ten attempts. If the session fails, switch the experiment off
+   and restart. A restart also clears the native declaration. The 1.1.2 theme build lacks this setting.
+6. To return to wireless use, disable the experimental and wired options, remove this mod’s USB network approval if unused,
    and restore the standard variant and previous provider settings. HMG-API may require removing the
    same-version variant before installing the other. Save your settings first.
 
@@ -287,11 +354,12 @@ to CarPlay. Confirm that normal CarPlay still works after closing video and afte
 While parked, disconnect during playback and reconnect. Confirm the old video disappears, the new session
 starts without resuming it, and a newly selected video opens normally.
 
-Video is withheld unless the named `getGearPStatus()` getter reports `1` and its latest sample is no more than
-1.5 seconds old. The getter is polled every 500 ms; a second watchdog checks freshness on the player loop.
-Non-Park, missing/failed/stale feedback, or session loss stops the player and hides its windows. There is no setting
-to bypass this gate. If no picture opens, capture **VIDEO Park feedback** and **VIDEO** messages while remaining parked.
-The EV6's Park getter, codec support, overlay layout and actual phone-to-car playback require this on-car validation.
+Video requires getGearPStatus() to report Park and getCarSpeed(0) to report zero. The receiver
+samples both independently of the Vehicle page. It measures the 1.5-second freshness window from
+the start of both reads and checks again on the player loop. Nonzero speed, missing or stale data
+and session loss stop playback. If no picture opens, check **VIDEO eligibility**, **VIDEO playback
+disabled** and **VEH SETUP** in the diagnostic log while remaining parked. Both getters, codecs
+and actual phone-to-car playback still need verification on this unit.
 Disable the optional feature and restart to return to the default build behavior.
 
 ## Capture the remaining faults
@@ -336,7 +404,7 @@ Routing author UUID: `4bec7579-9d68-8e3c-b667-2804d05a20b9`.
 If a routing mod with a different author is already installed, remove it before installing this one;
 its prior settings are removed with it. The existing working wireless mod is retained.
 
-The optional **ev6-carplay-check-1.1.0-ev6.2-usb.zip** corrects the old invalid-seat-state verdict.
+The optional **ev6-carplay-check-1.1.0-ev6.4-usb.zip** identifies the 260903 CarPlayCore fingerprint as unverified. It still fails the compatibility check.
 Copy both its HMGAPI and CarPlayUltraLite-Check folders to the USB root to export reports.
 A rerun is optional for this car; the functional logs are the next useful evidence.
 

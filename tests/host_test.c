@@ -173,6 +173,13 @@ static void m_release_counted(const void *o) { if (o == msg_live && msg_live) ms
 
 #define PUT(i, p) cpc_table[i] = (int)((const char *)(p) - (const char *)cpc_table)
 
+static void write_bytes(const char *path, const void *data, size_t n) {
+    FILE *f = fopen(path, "wb");
+    if (!f || fwrite(data, 1, n, f) != n || fclose(f)) abort();
+}
+
+static const char token[] = "123456789abcdefg";
+#define NEG(data) write_bytes(DIR "cpc-setup-neg", data, sizeof(data)-1)
 static int fails;
 #define CHECK(what, cond) do { int ok_ = (cond); if (!ok_) fails++; printf("%s %s\n", ok_ ? "ok  " : "FAIL", what); } while (0)
 static const char *s_of(const void *o) { return o && tid(o) == T_STR ? ((const Str *)o)->s : "?"; }
@@ -225,6 +232,10 @@ int main(void) {
     return fails != 0;
 #endif
 
+    FILE *neg = fopen(DIR "cpc-setup-neg", "w");
+    if (!neg) abort();
+    fwrite("D\0\0", 1, 3, neg);
+    fclose(neg);
     printf("-- /info with DiPO's one display\n");
     Dict *info = (Dict *)m_new_dict(0, 0, &cb_dkey, &cb_dval);
     Arr *displays = (Arr *)m_new_arr(0, 0, &cb_arr);
@@ -447,6 +458,32 @@ int main(void) {
         ds2 = g(si, "displays");
         CHECK("widescreen, start right: initialViewArea 1", ds2 && ds2->n == 1 && n_of(g(ds2->v[0], "initialViewArea")) == 1);
         m_release(si);
+        for (int i = 3; i <= 4; ++i) {
+            f = fopen(DIR "cpc-wide", "w");
+            if (f) { fprintf(f, "%d\n", i); fclose(f); }
+            si = (Dict *)m_new_dict(0, 0, &cb_dkey, &cb_dval);
+            sd = (Arr *)m_new_arr(0, 0, &cb_arr);
+            sm = display("main", 1920, 720, 292, 110);
+            m_append(sd, sm); m_release(sm);
+            k = str("displays"); m_set(si, k, sd); m_release(k); m_release(sd);
+            cpc_info_hook(si);
+            ds2 = g(si, "displays");
+            vw = g(ds2->v[0], "viewAreas");
+            CHECK("live layouts declare two full-width docks", vw && vw->n == (i == 3 ? 2 : 4)
+                  && n_of(g(vw->v[0], "viewAreaStatusBarEdge")) == 1
+                  && n_of(g(vw->v[1], "viewAreaStatusBarEdge")) == 2
+                  && n_of(g(vw->v[1], "widthPixels")) == 1920);
+            if (i == 4) CHECK("split preview preserves right origin", n_of(g(vw->v[3], "originXPixels")) == 640);
+            m_release(si);
+        }
+        extern void *cpc_test_area(int mode, unsigned index);
+        Dict *cmd = cpc_test_area(4, 3);
+        const Dict *params = g(cmd, "params");
+        CHECK("bounded updateViewArea request", !strcmp(s_of(g(cmd, "type")), "updateViewArea")
+              && !strcmp(s_of(g(params,"uuid")), "Center_Display") && n_of(g(params, "viewAreaIndex")) == 3
+              && n_of(g(params,"animationDurationMillis")) == 250 && g(params,"adjacentViewAreas")
+              && !cpc_test_area(3, 2) && !cpc_test_area(4, 4) && !cpc_test_area(0, 0));
+        m_release(cmd);
         remove(DIR "cpc-wide");
         f = fopen(DIR "cpc-ultra", "w");
         if (f) { fputs("1\n", f); fclose(f); }
@@ -731,6 +768,58 @@ int main(void) {
     m_release(rep); m_release(req); m_release(req2); m_release(req3); m_release(kf);
     CHECK("no leaks after SETUP", live == 0);
 
+    printf("-- SETUP and /info agree across feature changes\n");
+    {
+        const char *switches[] = {DIR "cpc-uisync", DIR "cpc-xenable"};
+        const char *names[] = {"vehicleStateProtocol", "uiSync", "videoPlayback"};
+        const int offers[] = {0, 1, 2, 3, 0, 3, 3, 3, 3, 3, 3};
+        const int local[]  = {3, 3, 3, 3, 3, 1, 2, 0, 3, 3, 3};
+        for (int i = 0; i < (int)(sizeof offers / sizeof offers[0]); i++) {
+            for (int j = 0; j < 2; j++) {
+                remove(switches[j]);
+                if (!(local[i] & (1 << j))) continue;
+                FILE *f = fopen(switches[j], "w");
+                if (!f) abort();
+                fputs("1\n", f);
+                fclose(f);
+            }
+            Dict *q = (Dict *)m_new_dict(0, 0, &cb_dkey, &cb_dval);
+            Dict *r = (Dict *)m_new_dict(0, 0, &cb_dkey, &cb_dval);
+            Dict *desc = (Dict *)m_new_dict(0, 0, &cb_dkey, &cb_dval);
+            Arr *fs = (Arr *)m_new_arr(0, 0, &cb_arr);
+            for (int j = (i == 8); j < 3; j++) if (!j || (offers[i] & j)) {
+                Str *s = str(names[j]); m_append(fs, s); m_release(s);
+            }
+            // A stream-only SETUP must not erase the feature decision.
+            cpc_setup_hook(q, r);
+            Str *kq = str("features"); m_set(q, kq, fs); m_release(fs); m_release(kq);
+            cpc_setup_hook(q, r);
+            const Arr *accepted = g(r, "enabledFeatures");
+            int enabled = 0;
+            for (int j = 0; accepted && j < accepted->n; j++) {
+                if (!strcmp(s_of(accepted->v[j]), "uiSync")) enabled |= 1;
+                if (!strcmp(s_of(accepted->v[j]), "videoPlayback")) enabled |= 2;
+            }
+            CHECK("accepted local and offered features only", enabled == (i == 8 || i == 10 ? 0 : offers[i] & local[i]));
+            cpc_setup_hook(desc, r);
+            if (i == 9) {
+                neg = fopen(DIR "cpc-setup-neg", "w");
+                if (!neg) abort();
+                fputs("3x", neg);
+                fclose(neg);
+            }
+            if (i == 10) remove(DIR "cpc-setup-neg");
+            cpc_info_hook(desc);
+            int advertised = (g(desc, "uiSyncInfo") ? 1 : 0) | (g(desc, "videoPlaybackInfo") ? 2 : 0);
+            CHECK("SETUP followed by /info", advertised == (i >= 9 ? 0 : enabled));
+            CHECK("playbackCapabilities paired with video", !!g(desc, "playbackCapabilities") == !!(advertised & 2));
+            m_release(r); m_release(q); m_release(desc);
+        }
+        remove(switches[0]);
+        remove(switches[1]);
+        CHECK("no leaks after feature negotiation", live == 0);
+    }
+
     printf("-- M2: type 130 vehicle state stream SETUPs\n");
     {
         int session = 1;
@@ -773,6 +862,9 @@ int main(void) {
         f = fopen(DIR "cpc-uisync", "w");
         if (f) { fputs("1\n", f); fclose(f); }
         remove(DIR "cpc-vs-3.key");
+        NEG("D\0\0" "0\0\1");
+        CHECK("uiSync explicitly declined", cpc_stream_hook(&session, st, reply, 130) == 0);
+        NEG("D\0\0" "1\0\1");
         CHECK("uiSync stream, experiment on: {type 130, streamID 133, dataPort 7135}", cpc_stream_hook(&session, st, reply, 130) == 1
               && streams->n == 4 && n_of(g(streams->v[3], "dataPort")) == 7135 && n_of(g(streams->v[3], "streamID")) == 133);
         f = fopen(DIR "cpc-vs-3.key", "rb"); kn = f ? fread(kf, 1, sizeof kf, f) : 0; if (f) fclose(f);
@@ -792,9 +884,21 @@ int main(void) {
         CHECK("videoPlayback data stream, experiment off: left to DiPO", cpc_stream_hook(&session, st, reply, 130) == 0 && streams->n == 4);
         f = fopen(DIR "cpc-xenable", "w");
         if (f) { fputs("1\n", f); fclose(f); }
+        write_bytes(DIR "cpc-video-token", token, 16);
+        CHECK("video explicitly declined", cpc_stream_hook(&session, st, reply, 130) == 0);
+        NEG("D\0\0");
+        CHECK("discovery alone cannot activate video", cpc_stream_hook(&session, st, reply, 130) == 0);
+        NEG("D\0\0" "3\0\1" "S\0\0" "C\0\0" "0\0\2" "E\0\0" "S\0\0");
+        CHECK("early replacement refusal survives old teardown", cpc_stream_hook(&session, st, reply, 130) == 0);
+        NEG("D\0\0" "3\0\1" "S\0\0" "C\0\0" "3\0\2" "E\0\0" "S\0\0");
+        remove(DIR "cpc-video-token");
+        CHECK("missing token blocks video", cpc_stream_hook(&session, st, reply, 130) == 0);
+        write_bytes(DIR "cpc-video-token", token, 16);
         CHECK("videoPlayback data stream, experiment on: {type 130, streamID 140, dataPort 7134}", cpc_stream_hook(&session, st, reply, 130) == 1
               && streams->n == 5 && n_of(g(streams->v[4], "dataPort")) == 7134 && n_of(g(streams->v[4], "streamID")) == 140);
-        CHECK("videoPlayback data stream: the answer loop started for this session", async_n == 1 && async_ctx == (void *)&session);
+        CHECK("videoPlayback data stream: the answer loop started for this session", async_n == 1 && async_ctx && *(void **)async_ctx == (void *)&session
+              && !memcmp((unsigned char *)async_ctx + sizeof(void *), token, 16));
+        free(async_ctx); async_ctx = NULL;
         Str *uvs = str("BB493F61-A6B8-4769-8D74-80C23A9F71C4"); m_set(st, kt, uvs); m_release(uvs);
         remove(DIR "cpc-vs-4.key");
         CHECK("videoPlayback settings stream: {type 130, streamID 141, dataPort 7138}", cpc_stream_hook(&session, st, reply, 130) == 1
@@ -880,18 +984,44 @@ int main(void) {
         CHECK("no type, experiment off: DiPO's 451", cpc_command_hook(0, pl, req) == 0);
         FILE *f = fopen(DIR "cpc-xenable", "w");
         if (f) { fputs("1\n", f); fclose(f); }
+        NEG("D\0\0" "S\0\0" "1\0\1");
+        CHECK("video command refused for sync-only session", cpc_command_hook(0, pl, req) == 0);
+        NEG("D\0\0" "S\0\0" "3\0\1" "3\0\1" "E\0\0");
+        CHECK("repeat offer on same event port retired at end", cpc_command_hook(0, pl, req) == 0);
+        NEG("D\0\0" "2\0\1");
+        NEG("D\0\0" "1\0\1" "S\0\0" "C\0\0" "2\0\1");
+        CHECK("early reuse cannot enable video for the old phone", cpc_command_hook(0, pl, req) == 0);
+        NEG("D\0\0" "1\0\1" "S\0\0" "2\0\0" "E\0\0" "S\0\0");
+        CHECK("unbound offer retired", cpc_command_hook(0, pl, req) == 0);
+        NEG("D\0\0" "1\0\1" "S\0\0" "C\0\0" "2\0\1" "E\0\0" "S\0\0");
         CHECK("no type, experiment on: answered", cpc_command_hook(0, pl, req) == 1);
         unsigned char got[2000];
         long n = recv(rx, got, sizeof got, 0);
-        CHECK("datagram: CPV1, stream 140, the body as sent",
-              n == 12 + (long)sizeof body && !memcmp(got, "CPV1", 4) && got[11] == 140 && got[4] == 0 && got[10] == 0
-              && !memcmp(got + 12, body, sizeof body));
+        CHECK("datagram: CPV3, stream 140, the body as sent",
+              n == 28 + (long)sizeof body && !memcmp(got, "CPV3", 4) && !memcmp(got + 12, token, 16) && got[11] == 140 && got[4] == 0 && got[10] == 0
+              && !memcmp(got + 28, body, sizeof body));
         CHECK("logged with its stream", strstr(lastlog, "message on stream 140 (1363 bytes)") != 0);
         const char *head2 = "POST /command RTSP/1.0\r\nx-apple-streamid:9\r\n\r\n";
         memset(req, 0, 0x49c); memcpy(req + 16, head2, strlen(head2));
         CHECK("lower-case header, no space: answered", cpc_command_hook(0, pl, req) == 1);
         n = recv(rx, got, sizeof got, 0);
         CHECK("datagram: stream 9", n > 12 && got[11] == 9);
+        const char *ids[] = {"4294967295", "4294967436", "9223372036854775807", "18446744073709551614"};
+        for (int i = 0; i < 4; i++) {
+            memset(req, 0, 0x49c);
+            snprintf((char *)req + 16, 512, "POST /command RTSP/1.0\r\nX-Apple-StreamID: %s\r\n\r\n", ids[i]);
+            CHECK("large stream ID accepted", cpc_command_hook(0, pl, req) == 1);
+            n = recv(rx, got, sizeof got, 0);
+            unsigned long long id = 0;
+            for (int j = 4; j < 12; j++) id = (id << 8) | got[j];
+            CHECK("full inbound stream ID", n > 28 && id == strtoull(ids[i], NULL, 10));
+        }
+        const char *bad[] = {"-2", "12oops", "", "18446744073709551616", "18446744073709551615"};
+        for (int i = 0; i < 5; i++) {
+            memset(req, 0, 0x49c);
+            snprintf((char *)req + 16, 512, "POST /command RTSP/1.0\r\nX-Apple-StreamID: %s\r\n\r\n", bad[i]);
+            CHECK("invalid or reserved stream ID rejected", cpc_command_hook(0, pl, req) == 0);
+        }
         const char *head3 = "POST /command RTSP/1.0\r\nCSeq: 3\r\n\r\nX-Apple-StreamID: 5\r\n";
         memset(req, 0, 0x49c); memcpy(req + 16, head3, strlen(head3));
         CHECK("no X-Apple-StreamID (one after the header doesn't count): still answered", cpc_command_hook(0, pl, req) == 1);
@@ -936,9 +1066,11 @@ int main(void) {
         void *qp = &queue_obj, *cp = &client_obj;
         memcpy(session + 0x3c8, &qp, sizeof qp);
         memcpy(session + 0x3cc, &cp, sizeof cp);
-        unsigned char d[12 + 300];
-        memcpy(d, "CPV2", 4); memset(d + 4, 0, 8); d[11] = 140;
-        for (int i = 0; i < 300; i++) d[12 + i] = (unsigned char)(i * 3);
+        write_bytes(DIR "cpc-xenable", "1", 1);
+        unsigned char d[28 + 300];
+        memcpy(d + 12, token, 16);
+        memcpy(d, "CPV4", 4); memset(d + 4, 0, 8); d[11] = 140;
+        for (int i = 0; i < 300; i++) d[28 + i] = (unsigned char)(i * 3);
         sent_n = 0;
         CHECK("an answer is sent", cpc_test_video_send(session, d, sizeof d) == 0 && sent_n == 1);
         /* on the Mac pointers are 8 bytes and the two fields 4 apart, so only the client is checked whole */
@@ -946,17 +1078,80 @@ int main(void) {
         CHECK("POST /command RTSP/1.0", !strcmp(req_line, "POST /command RTSP/1.0"));
         CHECK("X-Apple-StreamID: 140", !strcmp(field_line, "X-Apple-StreamID: 140"));
         CHECK("binary plist body, a copy of the datagram's", !strcmp(body_type, "application/x-apple-binary-plist")
-              && body_len == 300 && body_copy != d + 12 && !memcmp(body_copy, d + 12, 300));
+              && body_len == 300 && body_copy != d + 28 && !memcmp(body_copy, d + 28, 300));
         CHECK("the message is released after sending", msg_released == 1);
         free(body_copy); body_copy = 0;
         d[3] = '1';
-        CHECK("not CPV2: not sent", cpc_test_video_send(session, d, sizeof d) != 0 && sent_n == 1);
-        d[3] = '2';
+        CHECK("not CPV4: not sent", cpc_test_video_send(session, d, sizeof d) != 0 && sent_n == 1);
+        d[3] = '4';
         void *none = 0;
         memcpy(session + 0x3cc, &none, sizeof none);
         CHECK("no event client: not sent", cpc_test_video_send(session, d, sizeof d) != 0 && sent_n == 1);
         memcpy(session + 0x3cc, &cp, sizeof cp);
+        d[12] ^= 1;
+        CHECK("late reply with previous token refused", cpc_test_video_send(session, d, sizeof d) != 0 && sent_n == 1);
+        d[12] ^= 1;
+        unsigned long long ids[] = {4294967295ULL, 4294967436ULL, 9223372036854775807ULL, 18446744073709551614ULL};
+        for (int i = 0; i < 4; i++) {
+            char expected[64];
+            snprintf(expected, sizeof expected, "X-Apple-StreamID: %llu", ids[i]);
+            for (int j = 0; j < 8; j++) d[4+j] = (unsigned char)(ids[i] >> (56 - 8*j));
+            CHECK("full native reply stream ID", cpc_test_video_send(session, d, sizeof d) == 0
+                  && !strcmp(field_line, expected));
+            free(body_copy); body_copy = 0;
+        }
+        remove(DIR "cpc-video-token");
+        remove(DIR "cpc-xenable");
         CHECK("no leaks after video stage 3", live == 0);
+    }
+    {
+        extern void cpc_test_dispatch_area(void *session, const unsigned char *input);
+        static unsigned char session[0x400];
+        void *client = session;
+        memcpy(session + 0x3cc, &client, sizeof client);
+        unsigned char request[17] = { 9,8,7,6,5,4,3,2, 1,0,0,0,0,0,0,0, 3 };
+        write_bytes(DIR "cpc-wide", "4", 1);
+        write_bytes(DIR "cpc-ultra", "2", 1);
+        write_bytes(DIR "cpc-area-live", request, 8);
+        write_bytes(DIR "cpc-area-request", request, 17);
+        sent_n = 0;
+        field_line[0] = 0;
+        NEG("D\0\0" "4\0\1" "S\0\0");
+        for (int ok = 0; ok <= 1; ++ok) {
+            Dict *info = (Dict *)m_new_dict(0, 0, &cb_dkey, &cb_dval);
+            Arr *ds = (Arr *)m_new_arr(0, 0, &cb_arr);
+            Dict *main = display("main", ok ? 1920 : 1280, 720, 292, 110);
+            m_append(ds, main); m_release(main);
+            Str *key = str("displays"); m_set(info, key, ds); m_release(key); m_release(ds);
+            cpc_info_hook(info);
+            m_release(info);
+            cpc_test_dispatch_area(session, request);
+            CHECK("dispatch requires actual themed 1920 x 720 profile", sent_n == ok);
+        }
+        CHECK("area request independent of parked video and has no stream header",
+              sent_n == 1 && sent_client == client && !*field_line && body_copy
+              && !memcmp(body_copy, "MOCKENC", 8) && msg_released == 1);
+        free(body_copy); body_copy = 0;
+        FILE *echo = fopen(DIR "cpc-area-reply", "rb");
+        unsigned char response[18];
+        CHECK("area echo confirms only the current request", echo && fread(response, 1, 18, echo) == 17
+              && !memcmp(request, response, 17));
+        if (echo) fclose(echo);
+        request[8]++;
+        cpc_test_dispatch_area(session, request);
+        CHECK("superseded tap refused", sent_n == 1);
+        request[8]--;
+        write_bytes(DIR "cpc-area-live", "replaced", 8);
+        cpc_test_dispatch_area(session, request);
+        CHECK("replacement vehicle lane refused", sent_n == 1);
+        write_bytes(DIR "cpc-area-live", request, 8);
+        NEG("D\0\0" "3\0\1" "S\0\0");
+        cpc_test_dispatch_area(session, request);
+        CHECK("view area support required", sent_n == 1);
+        remove(DIR "cpc-area-live"); remove(DIR "cpc-area-profile");
+        remove(DIR "cpc-area-request"); remove(DIR "cpc-area-reply");
+        remove(DIR "cpc-ultra"); remove(DIR "cpc-wide");
+        CHECK("no leaks after layout change", live == 0);
     }
     printf(fails ? "%d FAILED\n" : "ALL OK\n", fails);
     return fails != 0;

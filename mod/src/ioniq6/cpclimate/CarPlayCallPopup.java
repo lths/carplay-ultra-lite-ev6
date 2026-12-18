@@ -108,8 +108,8 @@ final class CarPlayCallPopup {
                 return;
             }
             Snapshot state = read();
-            if (current != null && current.repeat(state.connected, state.carPlayPhone, state.handsFreePhone,
-                    state.handsFreeCall, state.bluetoothAudioOff)) {
+            if (current != null && current.allowRepeat(state.connected, state.carPlayPhone, state.handsFreePhone,
+                    state.handsFreeCall, state.bluetoothAudioOff, state.carPlayCall)) {
                 if (current.confirmed) clearStartFlags(state.phoneApp);
                 p.setResult(null);
                 report((current.confirmed ? "blocked active repeat " : "repeat pending ") + state.describe());
@@ -201,8 +201,13 @@ final class CarPlayCallPopup {
                         report("tracking top=" + sample);
                         previous = sample;
                     }
-                    if (!main.postDelayed(this, 1200)) current = null;
+                    if (!main.postDelayed(this, session.watch.awaitingEvidence() ? 350 : 1200)) current = null;
                 } catch (Throwable unavailable) {
+                    if (current == session && session.watch.unavailable() == CallPopupPolicy.Decision.KEEP_CARPLAY
+                            && main.postDelayed(this, 350)) {
+                        report("call status unavailable, resampling");
+                        return;
+                    }
                     current = null;
                     report("call tracking stopped");
                 }

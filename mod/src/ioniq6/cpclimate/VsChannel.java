@@ -45,6 +45,18 @@ final class VsChannel extends Thread {
     private long sequence, promoted;
     private volatile Socket current;
     private Writer writer;
+    private byte[] laneSeed;
+    static volatile boolean liveAreas;
+
+    private void areaLane(byte[] seed) {
+        if (lane != 0 || !liveAreas) return;
+        File marker = new File(dir, "cpc-area-live");
+        marker.delete();
+        if (seed != null) try (java.io.FileOutputStream stream = new java.io.FileOutputStream(marker)) {
+            stream.write(seed);
+        } catch (java.io.IOException failure) { marker.delete(); }
+    }
+    private String link = "unknown";
     private VehicleState writerOwner;
     volatile ServerSocket server;
 
@@ -138,6 +150,16 @@ final class VsChannel extends Thread {
         return owner != null && current(state) == owner;
     }
 
+    // A state may be retained for pairing. Only authenticated writers can authorize work.
+    static boolean live(VehicleState[] state, VehicleState owner) {
+        synchronized (state) {
+            if (owner == null || state[0] != owner || owner.transport == null) return false;
+            for (VsChannel lane : owner.transport)
+                if (lane != null && lane.isOpenFor(owner)) return true;
+            return false;
+        }
+    }
+
     void endSession() {
         synchronized (state) {
             state[0] = null;
@@ -147,6 +169,7 @@ final class VsChannel extends Thread {
     }
 
     private synchronized void closeCurrent() {
+        areaLane(null);
         for (Socket socket : pending) close(socket);
         pending.clear();
         promoted = 0;
@@ -172,7 +195,9 @@ final class VsChannel extends Thread {
                 out.log("VS" + lane + " joins the session's vehicle state");
                 return current;
             }
-            VehicleState vs = new VehicleState(out);
+            VehiclePage page = VehicleState.page;
+            VehicleState vs = new VehicleState(out, page == null ? null : page.forSession());
+            vs.transport = lanes;
             vs.car = car;
             vs.startedAt = now;
             state[0] = vs;
@@ -209,8 +234,56 @@ final class VsChannel extends Thread {
         }
     }
 
+    static String transport(String name) {
+        if (name == null) return "unknown";
+        if (name.matches("ncm[0-9]+")) return "USB";
+        if (name.matches("wlan[0-9]+")) return "wireless";
+        return "unknown";
+    }
+
+    private static String transport(Socket socket) {
+        try {
+            java.net.NetworkInterface link = java.net.NetworkInterface.getByInetAddress(socket.getLocalAddress());
+            return transport(link == null ? null : link.getName());
+        } catch (java.net.SocketException | RuntimeException ignored) {
+            return "unknown";
+        }
+    }
+
     // Serialize ownership changes with endSession, but never wait for network input under this lock.
+    synchronized byte[] seedFor(VehicleState owner) {
+        return isOpenFor(owner) && laneSeed != null ? laneSeed.clone() : null;
+    }
+
+    synchronized String linkFor(VehicleState owner) { return isOpenFor(owner) ? link : "unknown"; }
+
+    synchronized void attach(Writer next, VehicleState owner) {
+        if (current != null) close(current);
+        current = next.sock;
+        writer = next;
+        writerOwner = owner;
+    }
+
+    void detach(Socket sock) {
+        synchronized (state) {
+            pending.remove(sock);
+            VehicleState removed = null;
+            synchronized (this) {
+                if (current == sock) {
+                    removed = writerOwner;
+                    areaLane(null);
+                    current = null;
+                    writer = null;
+                    writerOwner = null;
+                }
+            }
+            // Never resurrect a batch on a rapid reconnect, even within the pairing window.
+            if (removed != null && state[0] == removed && !live(state, removed)) state[0] = null;
+        }
+    }
+
     private VehicleState promote(Writer next, long ticket, byte[] keys, boolean passive) {
+        String link = transport(next.sock);
         synchronized (state) {
             Socket socket = next.sock;
             if (!pending.contains(socket) || ticket <= promoted || !streams.valid(lane, keys, socket)) return null;
@@ -222,14 +295,14 @@ final class VsChannel extends Thread {
             } else if (!streams.authenticated(socket)) return null;
             VehicleState owner = startSession();
             synchronized (this) {
-                if (current != null) close(current);
-                current = socket;
-                writer = next;
-                writerOwner = owner;
+                attach(next, owner);
+                this.link = link;
+                if (lane == 0) { laneSeed = java.util.Arrays.copyOf(keys, 8); areaLane(laneSeed); }
             }
+            state.notifyAll();
             pending.remove(socket);
             promoted = ticket;
-            out.log("VS" + lane + " transport ready");
+            out.log("VS" + lane + " transport ready link=" + link);
             return owner;
         }
     }
@@ -315,14 +388,7 @@ final class VsChannel extends Thread {
         } catch (Throwable t) {
             outcome = t.getClass().getSimpleName();
         } finally {
-            synchronized (state) { pending.remove(sock); }
-            synchronized (this) {
-                if (writer != null && writer.sock == sock) {
-                    writer = null;
-                    writerOwner = null;
-                }
-                if (current == sock) current = null;
-            }
+            detach(sock);
             close(sock);
             out.log("VS" + lane + " transport ended reason=" + outcome + " messages=" + logged
                     + " durationMs=" + (System.nanoTime() - started) / 1000000L);

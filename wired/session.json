@@ -1,0 +1,8 @@
+{
+  "key": "carplay_start_session",
+  "type": "toggle",
+  "default": false,
+  "title": "Experimental USB session start",
+  "description": "Respond to CarPlay availability over USB with the standalone theme. Requires wired mode, a saved receiver identity and no other provider. Restart after changing.",
+  "apply": "restart"
+}

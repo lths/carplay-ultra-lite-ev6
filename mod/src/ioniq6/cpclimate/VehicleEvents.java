@@ -11,23 +11,30 @@ final class VehicleEvents {
         final int severity;
         Event(String label, String detail, String symbol, int severity) { this.label = label; this.detail = detail; this.symbol = symbol; this.severity = severity; }
     }
-    long lastAt = -1;
+    private long chargeAt = -1, conditionAt = -1, chargeSeen = -1, conditionSeen = -1;
     private long session;
     ChargingData.State last = ChargingData.State.UNKNOWN, candidate = ChargingData.State.UNKNOWN;
     int candidateCount, conditioning = -1, conditioningCandidate = -1, conditioningCount;
     boolean lowWarned, criticalWarned;
 
     void session(long id) {
-        if (id != session) lastAt = -1;
+        if (id != session) chargeAt = conditionAt = chargeSeen = conditionSeen = -1;
         session = id;
     }
 
     List<Event> update(long now, double soc, ChargingData.State state, int condition) {
+        return update(now, soc, state, now, condition);
+    }
+
+    List<Event> update(long at, double soc, ChargingData.State state, long indicatorAt, int condition) {
         List<Event> events = new ArrayList<Event>();
-        boolean gap = lastAt < 0 || now < lastAt || now - lastAt > GAP_MS;
-        lastAt = now;
-        if (gap) { last = state; candidate = state; candidateCount = 0; conditioning = condition; conditioningCandidate = condition; conditioningCount = 0; }
-        if (state != ChargingData.State.UNKNOWN && !gap) {
+        boolean sample = at > chargeSeen;
+        if (sample) chargeSeen = at;
+        boolean known = state != ChargingData.State.UNKNOWN;
+        boolean gap = chargeAt < 0 || at - chargeAt > GAP_MS;
+        if (sample && known) chargeAt = at;
+        if (sample && known && gap) { last = candidate = state; candidateCount = 0; }
+        if (sample && known && !gap) {
             candidateCount = candidate == state ? candidateCount + 1 : 1; candidate = state;
             if (candidateCount >= 2 && state != last) {
                 if (last == ChargingData.State.UNKNOWN) { last = state; }
@@ -37,8 +44,8 @@ final class VehicleEvents {
                 else if (last == ChargingData.State.CHARGING) events.add(new Event("Charging stopped", "The car no longer reports active charging.", "bolt.slash", 0));
                 last = state;
             }
-        } else if (state == ChargingData.State.UNKNOWN) { candidate = state; candidateCount = 0; }
-        if (!Double.isNaN(soc) && !Double.isInfinite(soc) && soc >= 0 && soc <= 100) {
+        } else if (sample && !known) { candidate = state; candidateCount = 0; }
+        if (sample && !Double.isNaN(soc) && !Double.isInfinite(soc) && soc >= 0 && soc <= 100) {
             if (soc >= 22) lowWarned = false;
             if (soc >= 12) criticalWarned = false;
             if (state != ChargingData.State.CHARGING) {
@@ -46,14 +53,23 @@ final class VehicleEvents {
                 else if (soc <= 20 && !lowWarned) { events.add(new Event("Battery low", "Battery charge is " + (int) Math.floor(soc) + "%.", "battery.25", 1)); lowWarned = true; }
             }
         }
-        if ((condition == 0 || condition == 1) && !gap) {
+        if (indicatorAt <= conditionSeen) return events;
+        conditionSeen = indicatorAt;
+        if (condition == 0 || condition == 1) {
+            boolean first = conditionAt < 0 || indicatorAt - conditionAt > GAP_MS;
+            conditionAt = indicatorAt;
+            if (first) {
+                conditioning = conditioningCandidate = condition;
+                conditioningCount = 0;
+                return events;
+            }
             conditioningCount = conditioningCandidate == condition ? conditioningCount + 1 : 1; conditioningCandidate = condition;
             if (conditioningCount >= 2 && condition != conditioning) {
                 if (conditioning >= 0) events.add(new Event(condition == 1 ? "Battery conditioning active" : "Battery conditioning stopped",
                         condition == 1 ? "The car confirms battery conditioning is active." : "The car no longer reports active battery conditioning.", "thermometer.medium", 0));
                 conditioning = condition;
             }
-        } else if (condition != 0 && condition != 1) { conditioningCandidate = -1; conditioningCount = 0; }
+        } else { conditioningCandidate = -1; conditioningCount = 0; }
         return events;
     }
 }

@@ -32,6 +32,8 @@ def main():
     parser.add_argument("--sdk", type=Path, required=True)
     parser.add_argument("--android-jar", type=Path, required=True)
     parser.add_argument("--android-build-tools", type=Path, help="Android SDK Build Tools 34.0.0 directory (required for mod)")
+    parser.add_argument("--wired-theme-lib", type=Path,
+                        help="optional Universal 1.1.2 or 1.1.6 libcpultheme.so for the local wired build")
     parser.add_argument("--key", type=Path, default=Path.home() / ".config/carplay-ultra-lite-ev6/author.key")
     args = parser.parse_args()
     args.sdk = args.sdk.resolve()
@@ -146,18 +148,28 @@ def main():
             print(sums, end="")
             print("USB package:", usb_zip)
 
-        if args.kind == "mod" and (ROOT / "wired/lib/libcpultheme.so").is_file():
+        theme = args.wired_theme_lib or ROOT / "wired/lib/libcpultheme.so"
+        if args.kind == "mod" and (args.wired_theme_lib or theme.is_file()):
             wired = work / "wired"
             shutil.copytree(package, wired)
             shutil.copy2(ROOT / "wired/UNIVERSAL-NOTICE.md", wired)
+            libraries = {
+                "b5235cb8424327256d95c6dd39de774945de4a331ce09274bed07570fa6a7585": "1.1.2",
+                "821469878d2782a4a852d38ada9aae8343977e0253e1efd15c7aa4654f5753c9": "1.1.6",
+            }
+            library = theme.read_bytes()
+            provider = libraries.get(hashlib.sha256(library).hexdigest())
+            if not provider:
+                raise ValueError("unexpected Universal theme library")
+            (wired / "lib").mkdir(exist_ok=True)
+            (wired / "lib/libcpultheme.so").write_bytes(library)
             for path, expected in {
-                "lib/libcpultheme.so": "b5235cb8424327256d95c6dd39de774945de4a331ce09274bed07570fa6a7585",
                 "recipes/cp-climate-theme-fc7.recipe": "9949352992a66e935fcd5956e66513fc684452a43c5d7be7e82df042a50e8bdf",
             }.items():
                 (wired / path).parent.mkdir(parents=True, exist_ok=True)
                 shutil.copy2(ROOT / "wired" / path, wired / path)
                 if hashlib.sha256((wired / path).read_bytes()).hexdigest() != expected:
-                    raise ValueError("unexpected Universal 1.1.2 theme component: " + path)
+                    raise ValueError("unexpected Universal theme component: " + path)
             manifest = json.loads((wired / "mod.json").read_text())
             manifest["hooks"]["native"]["libiap2session.so"] = ["recipes/cp-climate-theme-fc7.recipe"]
             manifest.pop("requires")
@@ -166,6 +178,9 @@ def main():
             settings = json.loads((wired / "settings.json").read_text())
             settings["settings"] = [s for s in settings["settings"] if s["key"] != "shared_carplay_theme"]
             settings["settings"].insert(2, json.loads((ROOT / "wired/theme.json").read_text()))
+            if provider == "1.1.6":
+                settings["settings"].insert(3, json.loads((ROOT / "wired/session.json").read_text()))
+                (wired / "wired-session").write_text("Universal " + provider + "\n")
             for item in settings["settings"]:
                 if item["key"] == "wired_carplay":
                     item["default"] = True

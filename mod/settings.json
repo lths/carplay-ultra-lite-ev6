@@ -90,6 +90,58 @@
    "apply": "restart"
   },
   {
+   "key": "carplay_layout",
+   "type": "choice",
+   "default": "fixed",
+   "title": "Live CarPlay layout (experimental)",
+   "description": "Adds Vehicle buttons to request a dock change while parked. Split preview asks the iPhone for a narrower view for 15 seconds. Requires Ultra and iPhone view area support.",
+   "options": [
+    {
+     "value": "fixed",
+     "title": "Use startup dock only"
+    },
+    {
+     "value": "dock",
+     "title": "Live dock"
+    },
+    {
+     "value": "split",
+     "title": "Live dock and split preview"
+    }
+   ],
+   "apply": "restart"
+  },
+  {
+   "key": "vehicle_favorites",
+   "type": "choice",
+   "default": "off",
+   "title": "Vehicle favorites (experimental)",
+   "description": "Request Vehicle home tiles for charging, comfort and trips. Support depends on iOS. The ordinary sections remain available.",
+   "options": [
+    {
+     "value": "off",
+     "title": "Sections only"
+    },
+    {
+     "value": "array",
+     "title": "Favorites"
+    },
+    {
+     "value": "dict",
+     "title": "Alternate tile format"
+    }
+   ],
+   "apply": "restart"
+  },
+  {
+   "key": "tire_diagnostics",
+   "type": "toggle",
+   "default": false,
+   "title": "Tire status diagnostics",
+   "description": "While parked show each wheel’s raw status code under Vehicle. These codes have no verified pressure scale or safety interpretation. Use Kia’s tire display for pressures.",
+   "apply": "restart"
+  },
+  {
    "key": "carplay_home_on_connect",
    "type": "toggle",
    "default": true,
@@ -178,7 +230,7 @@
    "type": "toggle",
    "default": false,
    "title": "AirPlay video while parked (experimental)",
-   "description": "Plays unprotected video from supported iPhone apps. FairPlay-protected Apple TV titles are unsupported. CarPlay audio stays on the phone's audio channel. Leaving P or losing fresh Park feedback stops playback. Restart after changing.",
+   "description": "Plays unprotected video from supported iPhone apps. FairPlay-protected Apple TV titles are unsupported. CarPlay audio stays on the phone's audio channel. Requires fresh Park and zero-speed feedback. Loss of either stops playback. Restart after changing.",
    "apply": "restart"
   },
   {

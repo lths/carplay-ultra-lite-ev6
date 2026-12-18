@@ -8,7 +8,7 @@ import java.io.FileReader;
 import java.util.Iterator;
 import org.json.JSONObject;
 
-/** The supplied Universal 1.1.2 theme JNI bridge is valid only on the fc7 iAP2 build. */
+/** The supplied Universal theme JNI bridge is valid only on the fc7 iAP2 build. */
 final class ThemeNative {
     private static final String LIB = "libiap2session.so";
     private static native int arm(byte[] identity);
@@ -69,6 +69,10 @@ final class ThemeNative {
             m.log("VEH standalone theme withheld: unsupported iAP2 build");
             return;
         }
+        if (!CarApi.EV6_CORE.equals(ModContext.md5("/system/lib/libCarPlayCore.so"))) {
+            m.log("VEH standalone theme withheld: unsupported CarPlayCore");
+            return;
+        }
         m.nativePatch(app, LIB);
         Thread worker = new Thread(() -> {
             File file = new File(m.dir, "lib/libcpultheme.so");
@@ -83,6 +87,8 @@ final class ThemeNative {
                         if (code != -17) {
                             m.log("VEH standalone theme " + (code == 0 || code == 1 ? "armed"
                                     : code == -21 ? "already owned" : "unavailable code=" + code));
+                            if ((code == 0 || code == 1) && CarPlayStart.requested(m))
+                                CarPlayStart.monitor(m);
                             return;
                         }
                     }

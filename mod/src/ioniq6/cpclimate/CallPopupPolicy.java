@@ -40,6 +40,11 @@ final class CallPopupPolicy {
 
         Session(String phone) { this.phone = phone; }
 
+        boolean allowRepeat(boolean connected, String projected, String hfp, Integer call, boolean audioOff, int owner) {
+            if (watch.awaitingEvidence() && (!audioOff || !carPlayOwnsCall(owner))) return false;
+            return repeat(connected, projected, hfp, call, audioOff);
+        }
+
         // Kia's notification update can issue INCOMING_CALL again *after* the answer.
         // Keep the original deadline or handover polls. A repeat must never reset either.
         boolean repeat(boolean connected, String projected, String hfp, Integer call, boolean audioOff) {
@@ -53,11 +58,19 @@ final class CallPopupPolicy {
     /** After suppression, require two consecutive losses while the same HFP call is still live. */
     static final class Watch {
         private int losses;
+        private int missing;
+        boolean awaitingEvidence() { return missing != 0; }
+        Decision unavailable() {
+            losses = 0;
+            return ++missing == 1 ? Decision.KEEP_CARPLAY : Decision.CALL_ENDED;
+        }
         Decision update(String original, String hfp, Integer call, boolean connected, String projected,
                         int owner, boolean audioActive) {
-            if (!samePhone(original, hfp) || call == null || (call != ACTIVE && call != INCOMING && call != WAITING))
-                return Decision.CALL_ENDED;
+            if (call != null && call != ACTIVE && call != INCOMING && call != WAITING) return Decision.CALL_ENDED;
+            if (hfp != null && !samePhone(original, hfp)) return Decision.CALL_ENDED;
             if (connected && projected != null && !samePhone(original, projected)) return Decision.CALL_ENDED;
+            if (hfp == null || call == null || (connected && projected == null)) return unavailable();
+            missing = 0;
             // A missing owner sample alone is insufficient to replace a visible call.
             if (!connected || (audioActive && !carPlayOwnsCall(owner))) {
                 if (++losses >= 2) return Decision.SHOW_KIA;

@@ -127,7 +127,20 @@ public final class Ev6SimulationTest {
         check(!h.take(delayed, 1075, true), "superseded callback");
         check(h.take(immediate, 1080, true) && !h.take(immediate, 1081, true), "single request before teardown");
         check(h.report().contains("keyframes=1"), "request counted");
+        h.event(1, 1080, -1);
+        h.event(1, 1100, 0);
+        h.event(1, 1400, 3);
+        check(h.outcome(immediate, 5079) == null && h.outcome(delayed, 5080) == null, "correct request and window");
+        String outcome = h.outcome(immediate, 5080);
+        check(outcome.contains("counterResetMs=20 furtherErrors=1 picture=unverified")
+                && h.outcome(immediate, 5081) == null, "bounded decoder observation");
+        ProjectionHealth.Attempt replaced = h.event(1, 12000, 4);
+        check(h.take(replaced, 12001, true), "start observation before replacement");
         h.reset(0);
+        h.reset(2);
+        check(h.outcome(replaced, 16001) == null, "replacement drops observation");
+        ProjectionHealth.Attempt quiet = h.event(2, 0, 4);
+        check(h.take(quiet, 0, true) && h.outcome(quiet, 4000).contains("counterResetMs=unknown"), "quiet is not recovery");
         h.reset(2);
         check(!h.take(h.event(2, 0, 4), 2501, true), "expired callback");
         ProjectionHealth.Attempt stale = null;

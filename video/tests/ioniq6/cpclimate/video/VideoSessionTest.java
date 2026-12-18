@@ -34,7 +34,7 @@ public final class VideoSessionTest {
         Video.streamId = 55;
         Video.retrying = true;
         Video.onMessage(1, 55, Collections.emptyMap());
-        Video.onShowRequested(1);
+        Video.onShowRequested(1, 1);
         Video.onSession(0);
         Video.onSession(2);
         Video.main.drain();
@@ -45,7 +45,7 @@ public final class VideoSessionTest {
 
         Video.currentUrl = "new";
         Video.onMessage(1, 55, Collections.emptyMap());
-        Video.onShowRequested(1);
+        Video.onShowRequested(1, 1);
         Video.main.drain();
         if (!"new".equals(Video.currentUrl) || releases != 1) throw new AssertionError("stale work ran");
         System.out.println("ok   late commands leave the new player alone");

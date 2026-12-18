@@ -40,6 +40,15 @@ def main():
                     ROOT / "video/tests/ioniq6/cpclimate/video/VideoSessionTest.java"])
             run("Player session replacement", ["java", "-cp", str(classes) + os.pathsep + cp,
                     "ioniq6.cpclimate.video.VideoSessionTest"])
+            enums = []
+            for name in ("CarPlayTransferPriority", "CarPlayConstraint"):
+                enum = work / (name + ".java")
+                enum.write_text(f"package com.daudio.app.dipo.telechips; public enum {name} {{ UserInitiated }}")
+                enums.append(enum)
+            runtime = str(classes) + os.pathsep + cp
+            run("Compile screen and player bridge", ["javac", "--release", "8", "-cp", runtime, "-d", classes,
+                    *enums, ROOT / "mod/src/ioniq6/cpclimate/VideoUi.java", ROOT / "video/tests/ScreenLoanTest.java"])
+            run("Screen loan cleanup", ["java", "-cp", runtime, "ioniq6.cpclimate.ScreenLoanTest"])
 
 
 if __name__ == "__main__":

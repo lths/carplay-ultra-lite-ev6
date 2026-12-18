@@ -120,7 +120,10 @@ final class VehicleState {
 
     /** the car's page in CarPlay's Vehicle app (setting vehicle_page), null for LIVI's two version lines */
     static volatile VehiclePage page;
-    private final VehiclePage paged;
+    // Assigned only to a state promoted by the transport. Guarded by the shared state lock.
+    VsChannel[] transport;
+    final VehiclePage paged;
+    long readingAt = -1;
 
     /**
      * LIVI vehicle_state.rs with_variant: the service holding interiorStyle gets the exterior style, interior style
@@ -160,8 +163,10 @@ final class VehicleState {
         return null;
     }
 
+    VehicleState(VsChannel.Log out) { this(out, page); }
+
     @SuppressWarnings("unchecked")
-    VehicleState(VsChannel.Log out) {
+    VehicleState(VsChannel.Log out, VehiclePage p) {
         this.out = out;
         Map<Object, Object> initial = (Map<Object, Object>) OpackCodec.decode(VsData.bytes(VsData.VALUES));
         for (Map.Entry<Object, Object> e : initial.entrySet()) {
@@ -197,7 +202,6 @@ final class VehicleState {
                 out.log("VS vehicle variant " + model + " not set: no interiorStyle service");
             }
         }
-        VehiclePage p = page;
         byte[] withPage = p == null ? null : p.install(acc, values, names, writable, shared);
         if (withPage != null) {
             acc = withPage;

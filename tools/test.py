@@ -28,11 +28,16 @@ def main():
     parser.add_argument("--android-jar", type=Path)
     parser.add_argument("--sdk", type=Path)
     args = parser.parse_args()
+    run("EV6 calibration", [sys.executable, ROOT / "tests/calibration_test.py"])
     run("Filtered USB log export", ["python3", ROOT / "tests/log_export_test.py"])
     run("Conditioning service startup", ["python3", ROOT / "tests/conditioning_startup_test.py"])
     run("Offline preconditioning diagnostic", ["python3", ROOT / "tests/preconditioning_diagnostic_test.py"])
     with tempfile.TemporaryDirectory(prefix="ev6-tests-") as temporary:
         work = Path(temporary)
+        door = work / "door"
+        run("Compile isolated charge-door fixture", ["javac", "--release", "8", "-d", door,
+                SRC / "ChargePort.java", SRC / "ParkedState.java", *(ROOT / "tests/charge").glob("*.java")])
+        run("Charge-door races", ["java", "-cp", door, "ioniq6.cpclimate.ChargePortRaceTest"])
         native = work / "native-test"
         run("Compile native hooks", ["clang", "-DCPC_HOST_TEST", f'-DDIR="{work}/"',
                 '-DVSPI="data/vspi.bplist"', "-I", ROOT / "native", ROOT / "tests/host_test.c", ROOT / "native/hooks.c", "-o", native])
@@ -97,7 +102,7 @@ def main():
             full.mkdir()
             sdk = args.sdk.resolve() / "lib"
             cp = os.pathsep.join(str(p.resolve()) for p in (args.android_jar, sdk / "hmgapi-runtime.jar", sdk / "hmgapi-runtime-stubs.jar", sdk / "hmgapi-client.jar"))
-            extra = [ROOT / "tests/ParityTest.java", ROOT / "tests/VehiclePageTest.java", ROOT / "tests/AudioNoticeTest.java", ROOT / "tests/VideoMessagesTest.java", ROOT / "tests/ChargingReaderTest.java", ROOT / "tools/MkVspi.java"]
+            extra = [ROOT / "tests/ICarPlayServiceListener.java", ROOT / "tests/ParityTest.java", ROOT / "tests/VehiclePageTest.java", ROOT / "tests/AudioNoticeTest.java", ROOT / "tests/VideoMessagesTest.java", ROOT / "tests/ChargingReaderTest.java", ROOT / "tools/MkVspi.java"]
             service = ROOT / "mod/service/ioniq6/cpclimate/ConditioningService.java"
             run("Compile all mod sources", ["javac", "--release", "8", "-cp", cp, "-d", full, *SRC.glob("*.java"), service, *extra])
             runtime = str(full) + os.pathsep + cp

@@ -38,7 +38,7 @@ final class VehiclePage {
     static final long F_BOOL = 0, F_UINT8 = 1, F_STRING = 10, F_DICT = 12, F_ARRAY = 13;
     /** ProminenceInfo's prominenceLevel bit for a tile on the Vehicle app's first screen */
     static final long APP_HOME_TILE = 1;
-    /** how the tiles' ProminenceInfo is sent (setting vehicle_tiles): "dict", "array", or "off" for no tiles */
+    /** how the tiles' ProminenceInfo is sent (setting vehicle_favorites): "dict", "array", or "off" for no tiles */
     static volatile String tiles = "off";
     static final long READY = 0, PERFORM = 1;
     static final long MAX_LENGTH = 65535, HIGH_PRIORITY = 1;
@@ -79,9 +79,32 @@ final class VehiclePage {
     private final Map<String, String> tileSymbols = new LinkedHashMap<String, String>();
     private final Map<String, Long> sectionIids = new LinkedHashMap<String, Long>();
     private final List<Item> items = new ArrayList<Item>();
-    /** the latest value of every line and switch, by item id: a new session starts from them */
+    /** Each transport session has a separate cache, including optimistic switches. */
     private final Map<String, Object> current = new LinkedHashMap<String, Object>();
     volatile Listener listener;
+
+    synchronized VehiclePage forSession() {
+        VehiclePage p = new VehiclePage();
+        p.sections.addAll(sections);
+        p.sectionNames.putAll(sectionNames);
+        p.tileSymbols.putAll(tileSymbols);
+        p.sectionIids.putAll(sectionIids);
+        p.items.addAll(items); // immutable after describe()
+        p.listener = listener;
+        p.current.putAll(defaults());
+        return p;
+    }
+
+    private Map<String, Object> defaults() {
+        Map<String, Object> initial = new LinkedHashMap<>();
+        for (Item it : items) {
+            Object value = it.kind == LINE ? NONE : it.kind == SWITCH ? Boolean.FALSE : READY;
+            initial.put(it.id, "version".equals(it.id) ? current.get(it.id) : value);
+        }
+        return initial;
+    }
+
+    synchronized Map<Long, Object> expire() { return update(defaults()); }
 
     /** shows section id under another name; its items keep pointing at the id */
     VehiclePage sectionName(String id, String name) {
@@ -173,7 +196,8 @@ final class VehiclePage {
             String mode = tiles;
             if (!"off".equals(mode)) {
                 for (int i = 0; i < sections.size(); i++) {
-                    long iid = sectionIids.isEmpty() ? BASE + (long) STEP * (sections.size() + i) : BASE + 0x2000L + STEP * i;
+                    if (!sectionIids.isEmpty() && !tileSymbols.containsKey(sections.get(i))) continue;
+                    long iid = sectionIids.isEmpty() ? BASE + (long) STEP * (sections.size() + i) : BASE + 0x5000L + STEP * i;
                     services.add(tile(iid, sections.get(i), i, "array".equals(mode), values));
                 }
             }

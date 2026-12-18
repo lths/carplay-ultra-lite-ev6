@@ -42,6 +42,18 @@ public final class CallPopupPolicyTest {
         check("disabling the filter while waiting uses Kia", result(false, true, true, IPHONE, IPHONE, 4, 1, true) == SHOW_KIA);
         check("projection changing to another phone uses Kia", result(true, true, true, IPHONE, OTHER, 4, 1, true) == SHOW_KIA);
         check("discard the old launch after the hands-free phone changes", result(true, true, true, OTHER, IPHONE, 4, 1, true) == CALL_ENDED);
+        CallPopupPolicy.Session active = new CallPopupPolicy.Session(IPHONE);
+        active.confirmed = true;
+        check("one missing status allows a bounded resample",
+                active.watch.update(IPHONE, IPHONE, null, true, IPHONE, 1, false) == KEEP_CARPLAY);
+        check("recheck both ownership and identity after a gap",
+                active.allowRepeat(true, IPHONE, IPHONE, 2, true, 1)
+                && !active.allowRepeat(true, IPHONE, IPHONE, 2, true, 0)
+                && !active.allowRepeat(true, IPHONE, OTHER, 2, true, 1));
+        check("recovered status re-arms one resample", active.watch.update(IPHONE, IPHONE, 2, true, IPHONE, 1, false) == KEEP_CARPLAY
+                && active.watch.unavailable() == KEEP_CARPLAY && active.watch.unavailable() == CALL_ENDED);
+        check("confirmed hangup prevails over missing identity",
+                new CallPopupPolicy.Watch().update(IPHONE, null, 0, true, IPHONE, 1, false) == CALL_ENDED);
         answerTransition();
         history(new java.io.File(args[0]));
     }

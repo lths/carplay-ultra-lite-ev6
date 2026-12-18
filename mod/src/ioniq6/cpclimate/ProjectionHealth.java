@@ -12,13 +12,17 @@ final class ProjectionHealth {
         }
     }
 
-    private Attempt pending;
+    static final long OBSERVE_MS = 4000;
+    private Attempt pending, observing;
+    private long requestedAt, resetAt = -1;
+    private int furtherErrors;
     private long session, lastRequest = -1;
     private final long[] attempts = new long[3];
     private int requests, errors, timeouts, failures;
 
     synchronized void reset(long id) {
         session = id;
+        observing = null;
         pending = null;
         lastRequest = -1;
         requests = errors = timeouts = failures = 0;
@@ -26,6 +30,11 @@ final class ProjectionHealth {
 
     synchronized Attempt event(long id, long now, int code) {
         if (session == 0 || id != session) return null;
+        // Code 0 means the black-screen counter reset. It cannot establish that a frame rendered.
+        if (observing != null && now >= requestedAt && now - requestedAt <= OBSERVE_MS) {
+            if (code == 0 && resetAt < 0) resetAt = now;
+            if (code >= 1 && code <= 4) ++furtherErrors;
+        }
         if (code == 0) { pending = null; return null; }
         if (code == -1) { lastRequest = now; pending = null; return null; }
         if (code < 1 || code > 4) return null;
@@ -44,12 +53,26 @@ final class ProjectionHealth {
         pending = null;
         if (!visible || now < attempt.at || now - attempt.at > 2500) return false;
         lastRequest = now;
+        observing = attempt;
+        requestedAt = now;
+        resetAt = -1;
+        furtherErrors = 0;
         attempts[requests % attempts.length] = now;
         requests++;
         return true;
     }
 
-    synchronized void failure(long id) { if (id == session) failures++; }
+    synchronized void failure(long id) {
+        if (id == session) { failures++; observing = null; }
+    }
+
+    synchronized String outcome(Attempt attempt, long now) {
+        if (attempt == null || observing != attempt || now - requestedAt < OBSERVE_MS) return null;
+        observing = null;
+        return "VIDEO decoder observation session=" + session + " windowMs=" + OBSERVE_MS
+                + " counterResetMs=" + (resetAt < 0 ? "unknown" : Long.toString(resetAt - requestedAt))
+                + " furtherErrors=" + furtherErrors + " picture=unverified";
+    }
 
     synchronized String report() {
         return "session=" + session + " decoderErrors=" + errors + " timeouts=" + timeouts

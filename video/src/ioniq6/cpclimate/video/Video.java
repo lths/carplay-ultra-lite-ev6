@@ -195,6 +195,7 @@ public final class Video {
         activeSession = next;
         main.post(() -> {
             if (next == 0) {
+                screenLoan = 0;
                 playerSession = 0;
                 streamId = -1;
                 stop("CarPlay session ended");
@@ -232,16 +233,52 @@ public final class Video {
     }
 
     /** the phone asked the car to show the video (requestUI videoplayback:) */
-    public static void onShowRequested(final long owner) {
-        if (main == null) return;
-        main.post(new Runnable() {
-            @Override
-            public void run() {
-                if (!current(owner)) return;
-                if (!parkAllowed()) { onParkLost("Park not confirmed"); return; }
-                show();
+    private static long screenLoan;
+
+    private static boolean screen(String method, long owner, long loan) {
+        return Boolean.TRUE.equals(callCore("ioniq6.cpclimate.VideoUi", method,
+                new Class<?>[]{long.class, long.class}, owner, loan));
+    }
+
+    private static void returnScreen(long owner) {
+        long loan = screenLoan;
+        screenLoan = 0;
+        if (loan != 0) screen("engineClosed", owner, loan);
+    }
+
+    public static void onShowRequested(final long owner, final long loan) {
+        if (main == null || !main.post(() -> {
+            if (!current(owner) || !screen("pending", owner, loan)) {
+                screen("engineClosed", owner, loan);
+                return;
             }
-        });
+            screenLoan = loan;
+            boolean accepted = false;
+            try {
+                if (parkAllowed()) show();
+                accepted = shown && parkAllowed() && screen("engineShown", owner, loan);
+            } catch (Throwable failure) {
+                log("video: show failed " + failure.getClass().getSimpleName());
+            } finally {
+                if (!accepted) {
+                    try {
+                        if (window != null && !shown) discardWindows();
+                        stop("show unavailable");
+                    } finally { returnScreen(owner); }
+                }
+            }
+        })) screen("engineClosed", owner, loan);
+    }
+
+    private static void discardWindows() {
+        WindowManager wm = (WindowManager) context.getSystemService(Context.WINDOW_SERVICE);
+        if (controls != null) {
+            try { controls.stop(); wm.removeViewImmediate(controls.root); } catch (RuntimeException ignored) { }
+        }
+        try { wm.removeViewImmediate(window); } catch (RuntimeException ignored) { }
+        window = null;
+        surface = null;
+        controls = null;
     }
 
     static boolean parkAllowed() {
@@ -256,10 +293,10 @@ public final class Video {
             @Override public void run() {
                 if (!current(owner)) return;
                 pendingRate = null;
-                if (player == null && !shown && currentUrl == null && !retrying) return;
+                if (player == null && !shown && currentUrl == null && !retrying) { returnScreen(owner); return; }
                 tellPhonePaused(reason);
                 stop(reason);
-                callCore("ioniq6.cpclimate.VideoUi", "engineClosed", new Class<?>[]{long.class}, owner);
+                returnScreen(owner);
             }
         });
     }
@@ -1312,8 +1349,7 @@ public final class Video {
         if (window != null) window.setVisibility(View.GONE);
         shown = false;
         log("video: hidden (" + why + ")");
-        if (current(playerSession))
-            callCore("ioniq6.cpclimate.VideoUi", "engineClosed", new Class<?>[]{long.class}, playerSession);
+        if (current(playerSession)) returnScreen(playerSession);
     }
 
     static void stop(String why) {
@@ -1392,7 +1428,7 @@ public final class Video {
     // ---- back to the core ----
 
     static void send(Map<String, Object> m) {
-        if (m == null || streamId < 0 || !current(playerSession)) return;
+        if (m == null || streamId == -1 || !current(playerSession)) return;
         callCore("ioniq6.cpclimate.VideoMessages", "engineSend", new Class<?>[] { long.class, long.class, Map.class },
                 playerSession, streamId, m);
     }

@@ -29,7 +29,7 @@ import ioniq6.cpclimate.CarApi;
  * Everything is compared with the car it was written and tested on: Ioniq 6 (CEEV) USA firmware 260507.
  */
 public final class Main {
-    static final String VERSION = "1.1.0-ev6.2 (CarPlay Ultra-Lite 1.3.3-ev6.2)";
+    static final String VERSION = "1.1.0-ev6.4 (CarPlay Ultra-Lite 1.3.3-ev6.25)";
     static final String REFERENCE = "Ioniq 6 (CEEV) USA 260507";
 
     static final class Check {
@@ -274,7 +274,7 @@ public final class Main {
 
     void files() {
         boolean ev6 = CarApi.ev6Target(prop("ro.build.product"));
-        file("CarPlay (DiPO)", "/system/lib/libCarPlayCore.so", "d3a47296437df56fb1ffc7ac3dfca4cb", "FAIL",
+        file("CarPlay (DiPO)", "/system/lib/libCarPlayCore.so", CarApi.EV6_CORE, "FAIL",
                 "cp-climate's native patch (the climate data streams, the virtual cluster, the theme's display names) is checked against these exact bytes. With another build it doesn't apply and CarPlay shows no climate: send this file so a recipe can be made for it.");
         file("CarPlay (DiPO)", "/system/app/HKMC_DiPO.apk", ev6 ? "01446fb79dc4fcfc826271ba18158fa4" : "ae4ca93c8ecc0a371d1481ed7f607d63", "WARN",
                 "cp-climate's Java part hooks DiPO through HMG-API's hook map (dipo.carplay.*); another DiPO build is fine if the map covers it, but untested."
@@ -289,6 +289,10 @@ public final class Main {
 
     void file(String area, String path, String want, String otherwise, String meaning) {
         String got = md5(path);
+        if (path.endsWith("/libCarPlayCore.so")) {
+            facts.put("CarPlayCore profile", CarApi.receiverProfile(got));
+            meaning = CarApi.receiverProfile(got) + ". " + meaning;
+        }
         facts.put("md5 " + path, got);
         add(area, path, want.equals(got) ? "PASS" : otherwise, got, want, meaning);
     }

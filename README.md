@@ -1,7 +1,7 @@
 # CarPlay Ultra-Lite for EV6
 
 Development port for a **2024 Kia EV6, Gen5W USA firmware 260507**. Current test version:
-**1.3.3-ev6.22**. Based on [SafariForest's CarPlay Ultra-Lite 1.3.3](https://github.com/SafariForest/carplay-ultra-lite-gen5w/releases/tag/v1.3.3-test).
+**1.3.3-ev6.25**. Based on [SafariForest's CarPlay Ultra-Lite 1.3.3](https://github.com/SafariForest/carplay-ultra-lite-gen5w/releases/tag/v1.3.3-test).
 Both builds require **HMG-API 1.1.0-rc.1 or later**. The standard update keeps the current Wireless
 and theme provider setup. The separate wired build uses stock USB CarPlay and requires network approval.
 The owner uses iOS 27.2 and confirms **ventilation, wheel heat, range, odometer and battery percentage work**
@@ -12,6 +12,48 @@ The HMG-API conditioning service has its own startup path described below.
 
 This independently hosted repository retains upstream history and an `upstream` remote.
 [UPSTREAM.md](UPSTREAM.md) preserves the original documentation.
+
+## Changes in ev6.25
+
+- Vehicle commands expire after five seconds and require an open channel for the originating session.
+  Charge-door requests recheck Park after reading it. Ambiguous replies are never retried.
+- A confirmed CarPlay call can survive one missing status poll. Replacement sessions have separate
+  feature negotiation. A failed or unacknowledged parked-video window returns the screen.
+- The iPhone Vehicle page adds **Trip and Energy** and a connection selector. Stale readings expire.
+  Charging and conditioning alerts use separate observations. Optional favorites, dock requests,
+  15-second split preview and raw tire codes are disabled by default.
+- [Parked checks and limitations](docs/INSTALL-EV6.md#parked-checks-for-ev625) cover this test build.
+  [Wireless HUD changes](integrations/wireless/README.md) are a separate provider patch.
+  [EV6 calibration](docs/EV6-CALIBRATION.md) is an offline report for the routing project.
+
+## Changes in ev6.24
+
+- The receiver waits for the video engine and its local command listener before advertising
+  playback. A failed player transition, screen integration or session cleanup revokes video.
+- Theme and video streams follow SETUP. The receiver records feature decisions and Java
+  connection boundaries in order, preserving an early replacement offer across disconnect.
+- The local video bridge checks a fresh token for each connection. Replies preserve the
+  stream ID beyond 32 bits. Invalid IDs are rejected and the all-ones value remains reserved.
+- Playback requires fresh Park and zero speed on the current connection. It stays off
+  if either getter is unavailable. Protected Apple TV titles still require FairPlay.
+- Experimental standalone USB logs show offered and selected transports, failure reasons
+  and exhausted retries. Standard Wireless and the 260507 firmware checks are unchanged.
+- See [parked checks](docs/INSTALL-EV6.md#parked-checks-for-ev624). This build needs in-car verification.
+
+## Changes in ev6.23
+
+- After SETUP, the receiver advertises only the theme sync and parked video options accepted
+  with this iPhone. Discovery still uses local settings. Playback capabilities follow video.
+- Startup protection records the version and attempts together. A confirmed version change
+  starts a new count. Only a continuous minute on the same connection clears recent attempts.
+- Logs distinguish USB and wireless vehicle channels, link availability, provider configuration
+  and negotiated options. The existing wireless provider continues to handle session start.
+- The local wired package can use Universal 1.1.6 for experimental USB session start. Pass
+  `--wired-theme-lib /path/to/1.1.6/lib/libcpultheme.so` to `tools/package.py mod` with
+  the usual build flags. Both known library hashes are pinned. The 1.1.2 library builds
+  the theme-only variant. See [wired setup and parked tests](docs/INSTALL-EV6.md#wired-setup).
+- The checker identifies Universal's 260903 receiver fingerprint. The EV6 release remains
+  restricted to CVEV USA 260507. Protected Apple TV content still requires FairPlay.
 
 ## Changes in ev6.22
 
@@ -305,9 +347,9 @@ No manufacturer binary is included; no other firmware recipe is imported.
 
 ## Install and test
 
-For the existing installation, use **`cp-climate-1.3.3-ev6.22-usb.zip`**.
+For the existing installation, use **`cp-climate-1.3.3-ev6.25-usb.zip`**.
 Keep the existing wireless and theme-enabled routing mods. See [installation and test steps](docs/INSTALL-EV6.md).
-The complete `carplay-ultra-lite-ev6-1.3.3-ev6.8-install-usb.zip` also carries the unchanged signed routing dependency
+The complete `carplay-ultra-lite-ev6-1.3.3-ev6.25-install-usb.zip` also carries the unchanged signed routing dependency
 and its source for an installation that needs it. The checker USB ZIP is optional for this car.
 
 The owner's evidence and unresolved issues are recorded in [EV6-VALIDATION.md](docs/EV6-VALIDATION.md).
@@ -353,8 +395,8 @@ python3 tools/rebuild_segment.py --zig /path/to/zig
 python3 tools/test.py --android-jar /path/to/android.jar --sdk /path/to/hmgapi-sdk
 python3 tools/package.py mod --d8-jar /path/to/r8.jar --sdk /path/to/hmgapi-sdk --android-jar /path/to/android.jar --android-build-tools /path/to/build-tools/34.0.0
 python3 tools/package.py check --d8-jar /path/to/r8.jar --sdk /path/to/hmgapi-sdk --android-jar /path/to/android.jar
-python3 tools/bundle.py --upstream-bundle /path/to/carplay-ultra-lite-bundle-1.0.0.zip --mod-package out/mod/cp-climate-1.3.3-ev6.22.zip --sdk /path/to/hmgapi-sdk
-python3 tools/build_hmg_upgrade.py --assets /path/to/verified-stable-assets --mod-package out/mod/cp-climate-1.3.3-ev6.22.zip --sdk /path/to/hmgapi-sdk
+python3 tools/bundle.py --upstream-bundle /path/to/carplay-ultra-lite-bundle-1.0.0.zip --mod-package out/mod/cp-climate-1.3.3-ev6.25.zip --sdk /path/to/hmgapi-sdk
+python3 tools/build_hmg_upgrade.py --assets /path/to/verified-stable-assets --mod-package out/mod/cp-climate-1.3.3-ev6.25.zip --sdk /path/to/hmgapi-sdk
 ```
 
 `test.py` also uses Python `cryptography` for the independent encrypted transport test.
@@ -371,7 +413,7 @@ newer-platform code, while retaining DEX 035 / minimum API 19. Dependencies and 
 Packages target DEX 035 / API 19 and use the persistent author key at
 `~/.config/carplay-ultra-lite-ev6/author.key`. Only [the public key](signing/author.pub) belongs in Git.
 Expected author UUID: `51951394-274a-8d4b-8396-c831913a9a44`. Updates must retain that key.
-The separate checker, `ev6-carplay-check` version `1.1.0-ev6.2`, sends no commands or listener registrations.
+The separate checker, `ev6-carplay-check` version `1.1.0-ev6.4`, sends no commands or listener registrations.
 It exports to the included `CarPlayUltraLite-Check` folder; ADB alternative: `sh check/check.sh`.
 
 No manufacturer binaries or private diagnostic files belong in Git.

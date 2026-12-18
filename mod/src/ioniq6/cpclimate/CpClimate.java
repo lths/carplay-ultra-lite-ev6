@@ -7,7 +7,6 @@ import hmgapi.hook.ModEntry;
 
 import java.io.BufferedReader;
 import java.io.File;
-import java.io.FileReader;
 import java.io.FileWriter;
 import java.io.InputStreamReader;
 import java.util.ArrayList;
@@ -23,8 +22,8 @@ import java.util.Set;
  * them as LIVI does (VehicleState). M4 puts the car's own climate on CarPlay both ways
  * (CarClimate): the car's state mirrored to the phone, the phone's changes sent to the car.
  *
- * Crash guard: each DiPO start that patches is recorded; after GUARD_STARTS starts within
- * GUARD_MS the patch is left out until a CarPlay session has run HEALTHY_MS.
+ * Crash guard: each DiPO start that patches is recorded; after two starts within
+ * ten minutes the patch is left out until a CarPlay session has run HEALTHY_MS.
  *
  * Based on LIVI by Lasse Heitgres (https://github.com/f-io/LIVI).
  */
@@ -33,10 +32,8 @@ public final class CpClimate extends ModEntry {
     /** left in DiPO's files folder at each CarPlay session when adb_keepalive is on; svc/helper.sh acts on it */
     static final String ADB_REQUEST = "cpc-adb-req";
     /** shown on the Vehicle page; keep in step with mod.json */
-    static final String VERSION = "1.3.3-ev6.22";
+    static final String VERSION = "1.3.3-ev6.25";
     static final String GUARD_FILE = "cp-climate-guard";
-    static final int GUARD_STARTS = 2;
-    static final long GUARD_MS = 10 * 60 * 1000L;
     static final long HEALTHY_MS = 60 * 1000L;
     /** the session's stream SETUPs come in after it has started */
     static final long COPY_DELAY_MS = 5000;
@@ -45,7 +42,6 @@ public final class CpClimate extends ModEntry {
     static final String[] MARKS = { "Setting up session", "cp-climate", "Unsupported stream type" };
 
     static ModContext mod;
-    static File guard;
     static final Set<String> copied = new HashSet<String>();
     static boolean busy;
     static CarPlayMedia media;
@@ -83,8 +79,8 @@ public final class CpClimate extends ModEntry {
         if (!DIPO.equals(app.packageName)) return;
         mod = m;
         String receiver = ModContext.md5("/system/lib/libCarPlayCore.so");
-        m.log("VEH receiver=" + receiver + " wired=" + m.settingBoolean("wired_carplay", false));
-        if (!"d3a47296437df56fb1ffc7ac3dfca4cb".equals(receiver)) {
+        m.log("VEH version=" + VERSION + " profile=" + CarApi.receiverProfile(receiver) + " receiver=" + receiver + " wired=" + m.settingBoolean("wired_carplay", false));
+        if (!CarApi.EV6_CORE.equals(receiver)) {
             m.log("VEH receiver patch withheld: unverified CarPlayCore build");
             return;
         }
@@ -108,16 +104,16 @@ public final class CpClimate extends ModEntry {
         climateFeedback.delete();
         final VsChannel[] lanes = new VsChannel[2];
         final Projection projection = new Projection(video, filesDir, lanes, m::log);
-        guard = new File(dir, GUARD_FILE);
-        List<Long> starts = recentStarts();
-        if (starts.size() >= GUARD_STARTS) {
-            m.error("crash guard: DiPO started " + starts.size() + " times in " + GUARD_MS / 60000
-                    + " min with the patch on, so it stays off this time (delete " + guard + " to retry)", null);
-        } else {
-            starts.add(System.currentTimeMillis());
-            save(starts);
+        final File guard = new File(dir, GUARD_FILE);
+        int starts = StartupGuard.record(guard, VERSION, System.currentTimeMillis(), m::log);
+        if (starts <= 0) {
+            m.error("crash guard: patch withheld, " + (starts == 0 ? "two starts within ten minutes"
+                    : "cannot persist start history"), null);
+        } else if (Negotiation.reset(dir, m::log)) {
             boolean ultra = m.settingBoolean("carplay_ultra", true)
                     && (!ThemeNative.shared(m) || sharedTheme.registered());
+            m.log("VEH session provider=" + (CarPlayStart.requested(m) ? "experimental USB requested"
+                    : ThemeNative.standalone(m) ? "stock USB" : "external"));
             m.log("VEH Ultra=" + ultra + " theme=" + (sharedTheme.registered() ? "Wireless shared"
                     : ThemeNative.shared(m) ? "shared unavailable" : ThemeNative.standalone(m) ? "standalone requested" : "external provider expected"));
             writeSize(dir, "100");
@@ -125,7 +121,13 @@ public final class CpClimate extends ModEntry {
             writeVersion(dir, "950");                             // receiver version 950.7.1 in /info
             writeFlag(dir, "cpc-extras", true, "LIVI display extras");
             writeCluster(dir, "full");                            // the instrument panel with its plugin (climate overlay)
-            writeWide(dir, "0");
+            String layout = ultra && m.settingBoolean("vehicle_page", true) ? m.settingString("carplay_layout", "fixed") : "fixed";
+            ViewAreas.mode = "split".equals(layout) ? 4 : "dock".equals(layout) ? 3 : 0;
+            ViewAreas.clear(dir);
+            new File(dir, "cpc-area-live").delete();
+            new File(dir, "cpc-area-profile").delete();
+            VsChannel.liveAreas = ViewAreas.mode >= 3;
+            writeWide(dir, Integer.toString(ViewAreas.mode));
             writeUltra(dir, ultra ? 2 : 0);                       // virtual cluster + the theme's display names
             boolean iapBridge = false, iap = false;               // iAP over CarPlay: an experiment, off
             writeFlag(dir, "cpc-iap", false, "iAPChannel");
@@ -146,7 +148,10 @@ public final class CpClimate extends ModEntry {
                 extraBits = 0;
                 m.log("VIDEO playback disabled after startup cleanup failed");
             }
-            writeNumber(dir, "cpc-xenable", extraBits, "optional parked video");
+            if (!VideoMessages.revoke(dir, VideoMessages.ENABLE)) {
+                m.error("receiver patch withheld because stale video capabilities could not be revoked", null);
+                return;
+            }
             writeNumber(dir, "cpc-hid", 0, "LIVI input devices in /info");   // on, iOS drew a knob-focus box
             // M2: the vehicle state data streams the native SETUP handler sends the phone to;
             // M3: answered from one VehicleState the two lanes share
@@ -178,7 +183,9 @@ public final class CpClimate extends ModEntry {
             // the car's page in CarPlay's Vehicle app (CarVehicle): set before the first session describes the car
             if (m.settingBoolean("vehicle_page", true)) {
                 // plain rows in sections: what the description sent at connect holds (tools/MkVspi.java)
-                VehiclePage.tiles = "off";
+                String favorites = m.settingString("vehicle_favorites", "off");
+                VehiclePage.tiles = "array".equals(favorites) || "dict".equals(favorites) ? favorites : "off";
+                CarVehicle.tireCodes = m.settingBoolean("tire_diagnostics", false);
                 CarVehicle.driveLog = m.settingBoolean("drive_log", false);
                 try {
                     CarVehicle vehicle = new CarVehicle(app.context, dir, state, lanes, log, VERSION, video,
@@ -204,6 +211,27 @@ public final class CpClimate extends ModEntry {
                 return;
             }
             if (m.settingBoolean("native_room", false)) NativeRoom.install(m);
+            VideoUi.out = log;
+            VideoUi.enabled = false;
+            if ((extraBits & 1) != 0) {
+                writeNumber(dir, "cpc-video-nosound", 1, "video sound uses the phone's CarPlay audio");
+                writeNumber(dir, "cpc-video-nopicture", 0, "video picture");
+                writeNumber(dir, "cpc-video-nosync", m.settingBoolean("video_sync", true) ? 0 : 1, "video synchronization");
+                VideoMessages bridge = new VideoMessages(dir, log);
+                ParkedVideo park = new ParkedVideo(log);
+                if (park.code < 0 || park.speedCode < 0) {
+                    VideoMessages.disable(dir, log, "Park or speed getter unavailable");
+                } else if (context == null || !VideoMessages.startEngine(context)) {
+                    VideoMessages.disable(dir, log, "video engine unavailable");
+                } else {
+                    VideoUi.enabled = true;
+                    park.start();
+                    new ClusterSink(log, lanes[0].streams, 7134, "videoPlayback").start();
+                    new VideoStreamSink(dir, log, 4, 7138).start();
+                    new VideoStreamSink(dir, log, 5, 7139).start();
+                    bridge.start();
+                }
+            }
             m.nativePatch(app, "libCarPlayCore.so");
             for (VsChannel ch : lanes) ch.start();
             if (trim.pending) projection.retryTrim(automatic, rear, wheel);
@@ -221,23 +249,6 @@ public final class CpClimate extends ModEntry {
             }
             // the Ultra experiment: the virtual cluster's video goes here and is thrown away
             if (ultra) new ClusterSink(log, lanes[0].streams).start();
-            VideoUi.out = log;
-            VideoUi.enabled = (extraBits & 1) != 0;
-            if (VideoUi.enabled) {
-                writeNumber(dir, "cpc-video-nosound", 1, "video sound uses the phone's CarPlay audio");
-                writeNumber(dir, "cpc-video-nopicture", 0, "video picture");
-                writeNumber(dir, "cpc-video-nosync", m.settingBoolean("video_sync", true) ? 0 : 1, "video synchronization");
-                ParkedVideo park = new ParkedVideo(log);
-                park.start();
-                new ClusterSink(log, lanes[0].streams, 7134, "videoPlayback").start();
-                new VideoStreamSink(dir, log, 4, 7138).start();
-                new VideoStreamSink(dir, log, 5, 7139).start();
-                new VideoMessages(log).start();
-                if (app.context == null || !VideoMessages.startEngine(app.context)) {
-                    VideoUi.enabled = false;
-                    writeNumber(dir, "cpc-xenable", 0, "video engine unavailable");
-                }
-            }
             // the iAPChannel experiment, stage A: the phone's iAP stream is decrypted and logged only
             if (iap) {
                 IapBridge.out = log;
@@ -248,13 +259,16 @@ public final class CpClimate extends ModEntry {
             // the car asks for no layout, so the phone keeps what was picked on its Themes page
             if (uiSync) new UiSyncChannel(dir, log, UiSync.layout("off"), lanes[0].streams).start();
         }
+        m.hook(app.classLoader, "dipo.carplay.session_created", new MethodHook() {
+            @Override protected void beforeHookedMethod(Param p) { projection.created(p.thisObject); }
+        });
         m.hook(app.classLoader, "dipo.carplay.session_started", new MethodHook() {
             @Override
             protected void afterHookedMethod(Param p) {
                 if (!projection.start(p.thisObject, m.settingBoolean("carplay_home_on_connect", true))) return;
                 m.log("VIDEO CarPlay connected session=" + video.sessionId() + " startedAtMs=" + android.os.SystemClock.elapsedRealtime());
                 m.log("MEDIA startup " + video.describe());
-                copyLater(COPY_DELAY_MS, false);
+                copyLater();
                 // test aid (setting adb_keepalive): CarPlay connecting takes the USB port from adb; the root
                 // service (svc/helper.sh) switches it back a few seconds after this request
                 try {
@@ -262,7 +276,7 @@ public final class CpClimate extends ModEntry {
                 } catch (Throwable t) {
                     mod.log("adb keepalive request not written: " + t);
                 }
-                copyLater(HEALTHY_MS, true);
+                projection.scheduleHealthCheck(p.thisObject);
             }
         });
         m.hook(app.classLoader, "dipo.carplay.session_finalized", new MethodHook() {
@@ -271,11 +285,11 @@ public final class CpClimate extends ModEntry {
                 long ended = projection.finish(p.thisObject);
                 if (ended == 0) return;
                 m.log("VIDEO CarPlay disconnected session=" + ended + " endedAtMs=" + android.os.SystemClock.elapsedRealtime());
-                copyLater(COPY_DELAY_MS, false);
+                copyLater();
             }
         });
         final boolean recovery = m.enabled() && m.settingBoolean("frame_recovery", true)
-                && CarApi.ev6Target(CarApi.product()) && starts.size() <= GUARD_STARTS && lanes[0] != null;
+                && CarApi.ev6Target(CarApi.product()) && starts > 0 && lanes[0] != null;
         final android.os.Handler recoveryHandler = new android.os.Handler(android.os.Looper.getMainLooper());
         for (final String point : new String[] { "dipo.carplay.decode_failure", "dipo.carplay.force_key_frame", "dipo.carplay.screen_timeout" }) {
             try {
@@ -287,7 +301,7 @@ public final class CpClimate extends ModEntry {
                             final Object receiver = p.thisObject;
                             if (!projection.owns(receiver, id)) return;
                             int code = point.endsWith("force_key_frame") ? -1 : point.endsWith("screen_timeout") ? 4
-                                    : p.args.length == 1 && p.args[0] instanceof Integer ? (Integer) p.args[0] : 0;
+                                    : p.args.length == 1 && p.args[0] instanceof Integer ? (Integer) p.args[0] : -2;
                             ProjectionHealth.Attempt request = health.event(id, android.os.SystemClock.elapsedRealtime(), code);
                             // Even zero-delay requests run outside the receiver callback to avoid native re-entry.
                             if (request != null && recovery) recoveryHandler.postDelayed(() -> {
@@ -299,6 +313,11 @@ public final class CpClimate extends ModEntry {
                                     Object result = hmgapi.hook.Points.call(app.classLoader, "dipo.carplay.force_key_frame", receiver);
                                     boolean ok = result instanceof Enum && "OK".equals(((Enum<?>) result).name());
                                     if (!ok) health.failure(id);
+                                    else recoveryHandler.postDelayed(() -> {
+                                        if (!projection.owns(receiver, id)) return;
+                                        String resultLine = health.outcome(request, android.os.SystemClock.elapsedRealtime());
+                                        if (resultLine != null) m.log(resultLine);
+                                    }, ProjectionHealth.OBSERVE_MS);
                                     m.log("VIDEO frame request session=" + id + " code=" + code + " waitMs="
                                             + (now - request.at) + " accepted=" + ok);
                                 } catch (Throwable unavailable) { health.failure(id); }
@@ -337,7 +356,7 @@ public final class CpClimate extends ModEntry {
         } catch (Throwable t) {
             m.log("iAP send hook not installed: " + t);
         }
-        m.log("M4 in " + app.processName + " (guard " + guard + ", " + starts.size() + " recent start(s))");
+        m.log("M4 in " + app.processName + " (guard " + guard + ", " + starts + " recent start(s))");
     }
 
     static void clearExperiments(File dir, VsChannel.Log log) {
@@ -409,28 +428,72 @@ public final class CpClimate extends ModEntry {
             worker.start();
         }
 
+        private Object upcoming;
+
+        synchronized void created(Object service) {
+            if (service == null || service == current || service == upcoming) return;
+            upcoming = service;
+            Negotiation.marker(dir, 'C', log);
+        }
+
         synchronized boolean start(Object service, boolean home) {
             if (service == null || current == service) return false;
+            if (upcoming != null && upcoming != service) Negotiation.marker(dir, 'X', log);
+            upcoming = null;
             if (current != null) {
                 long ended = finish(current);
                 log.log("VIDEO CarPlay replaced session=" + ended);
             }
+            Negotiation.boundary(dir, true, log);
             current = service;
             IapBridge.carPlay = service;
             video.session(true);
             health.reset(video.sessionId());
             if (VideoUi.enabled) {
-                VideoUi.install(service, service.getClass().getClassLoader());
-                VideoMessages.sessionChanged(video.sessionId());
+                if (VideoUi.install(service, service.getClass().getClassLoader())) {
+                    VideoMessages.sessionChanged(video.sessionId());
+                } else {
+                    VideoMessages.disable(dir, log, "screen integration unavailable");
+                }
             }
             if (media != null) media.started(service, home ? video::carPlayVisible : null);
             return true;
         }
 
+        synchronized void scheduleHealthCheck(Object service) {
+            if (service != current) return;
+            final long id = video.sessionId();
+            new Thread(() -> {
+                try {
+                    Thread.sleep(COPY_DELAY_MS);
+                    if (!owns(service, id)) return;
+                    log.log("VEH session=" + id + " " + CarPlayStart.links() + " SETUP " + Negotiation.describe(dir));
+                    Thread.sleep(HEALTHY_MS - COPY_DELAY_MS);
+                    healthy(service, id);
+                    if (owns(service, id)) copyLater(0);
+                } catch (InterruptedException stopped) {
+                    Thread.currentThread().interrupt();
+                }
+            }, "cp-health").start();
+        }
+
+        synchronized void healthy(Object service, long id) {
+            if (owns(service, id) && new File(dir, GUARD_FILE).delete())
+                log.log("VEH crash guard cleared after healthy session=" + id);
+        }
+
         synchronized long finish(Object service) {
+            if (service != null && service == upcoming) {
+                upcoming = null;
+                Negotiation.marker(dir, 'X', log);
+            }
             if (service == null || current != service) return 0;
             current = null;
+            if (lanes[0] != null) lanes[0].endSession();
+            ViewAreas.clear(dir);
             long ended = video.sessionId();
+            log.log("VEH SETUP end session=" + ended + " " + Negotiation.describe(dir));
+            Negotiation.boundary(dir, false, log);
             video.session(false);
             log.log("HEALTH " + health.report());
             health.reset(0);
@@ -438,11 +501,9 @@ public final class CpClimate extends ModEntry {
             VideoMessages.sessionChanged(0);
             VideoUi.detach(service);
             if (!clearVideoParameters(dir)) {
-                VideoUi.enabled = false;
-                log.log("VIDEO playback disabled after session cleanup failed");
+                VideoMessages.disable(dir, log, "session cleanup failed");
             }
             if (media != null) media.ended(service);
-            if (lanes[0] != null) lanes[0].endSession();
             new File(dir, ProjectionFeedback.CLIMATE).delete();
             if (CarAudio.instance != null) CarAudio.instance.projectionEnded();
             if (deferredTrim != null) {
@@ -457,7 +518,7 @@ public final class CpClimate extends ModEntry {
     /** Clear only the optional player's credentials. Vehicle-state lanes have separate keys. */
     static boolean clearVideoParameters(File dir) {
         boolean cleared = true;
-        for (String name : new String[]{"cpc-video-proxy.bplist", "cpc-video-params.bplist", "cpc-vs-4.key", "cpc-vs-5.key"}) {
+        for (String name : new String[]{VideoMessages.TOKEN, VideoMessages.TOKEN + ".tmp", "cpc-video-proxy.bplist", "cpc-video-params.bplist", "cpc-vs-4.key", "cpc-vs-5.key"}) {
             File file = new File(dir, name);
             if (!file.delete() && file.exists()) cleared = false;
         }
@@ -626,7 +687,7 @@ public final class CpClimate extends ModEntry {
     static void writeWide(File dir, String value) {
         File f = new File(dir, "cpc-wide");
         String v = value.trim();
-        if (!"1".equals(v) && !"2".equals(v)) {
+        if (!v.matches("[1-4]")) {
             f.delete();
             return;
         }
@@ -637,7 +698,7 @@ public final class CpClimate extends ModEntry {
             } finally {
                 w.close();
             }
-            mod.log("Apple widescreen view areas, start " + ("2".equals(v) ? "right" : "whole") + " (experiment)");
+            mod.log("VEH Apple view areas mode " + v);
         } catch (Exception e) {
             f.delete();
         }
@@ -667,60 +728,22 @@ public final class CpClimate extends ModEntry {
         }
     }
 
-    static List<Long> recentStarts() {
-        List<Long> out = new ArrayList<Long>();
-        long now = System.currentTimeMillis();
-        try {
-            BufferedReader in = new BufferedReader(new FileReader(guard));
-            try {
-                String l;
-                while ((l = in.readLine()) != null) {
-                    try {
-                        long t = Long.parseLong(l.trim());
-                        if (now - t < GUARD_MS && t <= now) out.add(t);
-                    } catch (NumberFormatException e) {
-                        // a damaged line: skipped
-                    }
-                }
-            } finally {
-                in.close();
-            }
-        } catch (Exception e) {
-            // no file yet
-        }
-        return out;
-    }
+    static void copyLater() { copyLater(COPY_DELAY_MS); }
 
-    static void save(List<Long> starts) {
-        try {
-            FileWriter w = new FileWriter(guard);
-            try {
-                for (Long t : starts) w.write(t + "\n");
-            } finally {
-                w.close();
-            }
-        } catch (Exception e) {
-            mod.error("crash guard: can't write " + guard, e);
-        }
-    }
-
-    static synchronized void copyLater(final long delay, final boolean healthy) {
-        if (busy && !healthy) return;
-        if (!healthy) busy = true;
+    static synchronized void copyLater(final long delay) {
+        if (busy) return;
+        busy = true;
         new Thread("cp-climate") {
             @Override
             public void run() {
                 try {
                     Thread.sleep(delay);
                     copy();
-                    if (healthy && guard.delete()) mod.log("crash guard: CarPlay ran " + delay / 1000 + " s, starts cleared");
                 } catch (Throwable t) {
                     mod.error("copying the CarPlay lines", t);
                 } finally {
-                    if (!healthy) {
-                        synchronized (CpClimate.class) {
-                            busy = false;
-                        }
+                    synchronized (CpClimate.class) {
+                        busy = false;
                     }
                 }
             }
